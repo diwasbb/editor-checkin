@@ -13,6 +13,8 @@ const H=36e5,M=6e4,DAY=24*H;
 const NPT=(5*60+45)*M,OPEN=18*H; // Nepal is UTC+5:45; a shift is filed under the Nepal date it started and stays open until check-out
 const ST=[['q','Up next'],['e','Editing'],['b','Blocked'],['r','In review'],['d','Delivered']];
 const STN=Object.fromEntries(ST);
+const RS=[['client','Waiting on client feedback'],['footage','Waiting on footage or assets'],['revisions','Extra revisions'],['scope','Bigger job than expected'],['tech','Tech or render issue'],['other','Other']];
+const RSN=Object.fromEntries(RS);
 const LB={day:['Today',0],week:['Last 7 days',6],month:['Last 30 days',29]};
 const pad=n=>String(n).padStart(2,'0');
 const wday=t=>{const d=new Date(t+NPT);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())};
@@ -26,6 +28,14 @@ const clone=o=>JSON.parse(JSON.stringify(o));
 const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const plural=(n,w)=>n+' '+w+(n===1?'':'s');
 const ADMIN=document.body.dataset.mode==='admin';
+// ETA history: each push back (or removal) of an ETA is kept on the job with its reason
+function delayTxt(i){
+  const d=Array.isArray(i.delays)?i.delays.filter(x=>x&&typeof x==='object'&&x.from):[];
+  if(!d.length)return '';
+  const l=d[d.length-1],why=(RSN[l.why]||'Other')+(l.note?': '+l.note:'');
+  if(d.length===1)return (l.to?'Pushed back from '+tm(l.from):'ETA removed, was '+tm(l.from))+' · '+why;
+  return 'Moved '+d.length+' times, first ETA '+tm(d[0].from)+(l.to?'':', ETA now removed')+' · Latest: '+why;
+}
 const ME=$('me'),dayIn=$('day');
 
 let fs=null,auth=null,db=null,me=null,myName='',isOwner=false,readOnly=false,boot=false;
@@ -33,7 +43,7 @@ let tdocs=new Map(),tSeen=false,tReady=false;   // team/<uid>: public status, no
 let mine=null,mSeen=false,myOff=null;             // pipes/<my uid>: my private shift
 let pdocs=new Map(),pSeen=false,hist=null;        // admin: pipes/*
 let reqs=new Map(),mems=new Map();                // admin: requests/*, members/*
-let names={},pend=null,busy=false,lastMe=null,lbMode='day',pendingName='',authMode='in';
+let pendDelay=null,names={},pend=null,busy=false,lastMe=null,lbMode='day',pendingName='',authMode='in';
 let viewDay=wday(Date.now());
 
 function setToday(){const t=wday(Date.now());if(dayIn)dayIn.max=t;$('today').textContent=keyLabel(t,true);return t}
@@ -127,13 +137,15 @@ function li(i,now,lateOk,rel){
   const late=lateOk&&i.st!=='d'&&i.eta&&now>i.eta;
   let e;
   if(i.st==='d')e=i.done?'Delivered '+tm(i.done):'Delivered';
-  else if(i.eta)e='ETA '+tm(i.eta)+(rel?(late?' · '+dur(now-i.eta)+' late':' · in '+dur(i.eta-now)):(late?' · past ETA':''));
+  else if(i.eta)e='ETA '+tm(i.eta)+(rel?(late?' · '+dur(now-i.eta)+' late':' · in '+dur(i.eta-now)):(late?' · past ETA':''))+(lateOk&&!late&&i.miss?' · counted late':'');
   else e='No ETA yet';
-  return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span></li>`;
+  const dl=delayTxt(i);
+  return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span>${dl?`<span class="dl">${esc(dl)}</span>`:''}</li>`;
 }
 function card(id,s,st,now,isLive){
   s=s||{};
   const items=Array.isArray(s.items)?s.items:[],n=items.length,done=items.filter(i=>i.st==='d').length;
+  const moved=items.filter(i=>Array.isArray(i.delays)&&i.delays.length).length;
   const wrap=Math.max(0,...items.filter(i=>i.st!=='d').map(i=>i.eta||0));
   const name=nm(id);let sub;
   if(st==='work')sub='In '+tm(s.checkIn)+' · '+dur(now-s.checkIn)+' so far';
@@ -143,7 +155,7 @@ function card(id,s,st,now,isLive){
   else sub=isLive&&s.checkIn?'Last in '+keyLabel(String(s.date)):isLive?'No check-ins yet':'No check-in';
   const pill=(isLive?{work:'Working',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}:{stale:'No check-out',out:'Worked',none:'Off'})[st];
   const body=st==='none'||st==='dayoff'?'':`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${n?Math.round(done/n*100):0}%"></i></div>
-<p class="cnt">${n?done+' of '+n+' delivered':'No jobs listed'}${st==='work'&&wrap?(wrap<now?' · all ETAs passed':' · wraps around '+esc(tm(wrap))):''}</p>
+<p class="cnt">${n?done+' of '+n+' delivered':'No jobs listed'}${moved?' · '+plural(moved,'job')+' pushed back':''}${st==='work'&&wrap?(wrap<now?' · all ETAs passed':' · wraps around '+esc(tm(wrap))):''}</p>
 ${n?`<ul class="items">${items.map(i=>li(i,now,isLive,st==='work')).join('')}</ul>`:''}
 ${s.note?`<p class="note"><b>Note</b>${esc(s.note)}</p>`:''}`;
   return `<article class="card k-${st}"><header><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></div><span class="pill">${pill}</span></header>${body}</article>`;
@@ -196,9 +208,25 @@ function renderEditors(){
 /* ---- editor: your dashboard ---- */
 function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d').map(i=>i.eta||0));return !w?'':w<Date.now()?' · all your ETAs have passed':' · wrapping up around '+tm(w)}
 const isLate=(i,now)=>i.st!=='d'&&i.eta&&now>i.eta;
-function row(i,now){
+function delayForm(i,pd,now){
   const k=esc(i.id);
-  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button></li>`;
+  return `<div class="dly" role="group" aria-label="Reason for moving the ETA"><p class="dq">Why is this moving? <span class="sub">It was due ${esc(tm(i.eta))}.</span></p>
+<label class="vh" for="dw-${k}">Reason</label><select id="dw-${k}" class="dw"><option value="">Pick a reason</option>${RS.map(([v,l])=>`<option value="${v}"${v===pd.why?' selected':''}>${l}</option>`).join('')}</select>
+<label class="vh" for="dn-${k}">Note</label><input id="dn-${k}" class="dn" maxlength="140" placeholder="${pd.why==='other'?'What happened? Needed for Other':'Short note, optional'}" value="${esc(pd.note||'')}">
+<div class="dacts"><button type="button" class="btn sm dsave">Save new ETA</button><button type="button" class="lnk dcancel">Keep ${esc(tm(i.eta))}</button></div>
+<p class="${now>i.eta?'dlate">The old ETA has already passed, so this job counts as late either way.':'dhint">Moving it before it\'s due doesn\'t count against you. Your admin sees the reason.'}</p>
+<p class="err dmsg" role="alert" hidden></p></div>`;
+}
+function dropDelay(){
+  if(!pendDelay)return;
+  const id=pendDelay.id,i=(mine&&mine.items||[]).find(x=>x.id===id);pendDelay=null;
+  const r=document.querySelector('#mylist li[data-id="'+CSS.escape(id)+'"]');if(!r)return;
+  const f=r.querySelector('.dly');if(f)f.remove();
+  const e=r.querySelector('.ie');if(e&&i)e.value=i.eta?hhmm(i.eta):'';
+}
+function row(i,now){
+  const k=esc(i.id),pd=pendDelay&&pendDelay.id===i.id&&i.st!=='d'&&i.eta?pendDelay:null,dl=delayTxt(i);
+  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button>${dl?`<p class="dl">${esc(dl)}</p>`:''}${pd?delayForm(i,pd,now):''}</li>`;
 }
 function workView(now){
   const it=mine.items||[];
@@ -322,10 +350,12 @@ if(ME){
     if(t.dataset.unoff)return setOff(offList().filter(d=>d!==t.dataset.unoff));
     if(t.id==='cin')return checkIn(t);
     if(!mine)return;
-    if(t.id==='cout'){mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();save();renderMe();return}
+    if(t.classList.contains('dcancel'))return dropDelay();
+    if(t.classList.contains('dsave'))return saveDelay(t.closest('li[data-id]'));
+    if(t.id==='cout'){pendDelay=null;mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();save();renderMe();return}
     if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
     if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;save();renderMe();return}
-    if(t.classList.contains('x')){const id=t.closest('li').dataset.id;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
+    if(t.classList.contains('x')){const id=t.closest('li').dataset.id;if(pendDelay&&pendDelay.id===id)pendDelay=null;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
   });
   ME.addEventListener('submit',e=>{
     e.preventDefault();if(!mine)return;
@@ -336,19 +366,51 @@ if(ME){
   ME.addEventListener('change',e=>{
     const el=e.target;if(!mine)return;
     if(el.id==='note'){mine.note=el.value.trim();save();return}
+    if(el.classList.contains('dw')){if(pendDelay)pendDelay.why=el.value;const n=el.closest('.dly').querySelector('.dn');if(n)n.placeholder=el.value==='other'?'What happened? Needed for Other':'Short note, optional';return}
+    if(el.classList.contains('dn')){if(pendDelay)pendDelay.note=el.value.trim();return}
     const r=el.closest('li[data-id]');if(!r)return;
     const i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i)return;
     const now=Date.now();
     if(el.classList.contains('it')){const v=el.value.trim();if(!v){el.value=i.t;return}i.t=v}
     else if(el.classList.contains('ist')){
       i.st=el.value;
-      if(i.st==='d'){i.done=now;if(i.eta&&now>i.eta)i.miss=1}else delete i.done;
+      if(i.st==='d'){i.done=now;if(i.eta&&now>i.eta)i.miss=1;if(pendDelay&&pendDelay.id===i.id)dropDelay()}else delete i.done;
       r.className='s-'+i.st;
     }
-    else if(el.classList.contains('ie')){if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;i.eta=fromHHMM(el.value,mine.checkIn)}
+    else if(el.classList.contains('ie')){
+      const nx=fromHHMM(el.value,mine.checkIn);
+      if(i.st!=='d'&&i.eta&&(nx===null||nx>i.eta)){
+        // pushed later or cleared: nothing saves until they give a reason
+        if(pendDelay&&pendDelay.id!==i.id)dropDelay();
+        const had=!!pendDelay;
+        pendDelay=Object.assign(had?pendDelay:{id:i.id,why:'',note:''},{v:el.value});
+        if(!had){r.insertAdjacentHTML('beforeend',delayForm(i,pendDelay,now));const w=r.querySelector('.dw');if(w&&document.activeElement!==el)w.focus()}
+        return;
+      }
+      if(pendDelay&&pendDelay.id===i.id){pendDelay=null;const f=r.querySelector('.dly');if(f)f.remove()}
+      if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
+      i.eta=nx;
+    }
     else return;
     save();tickMe();
   });
+}
+
+function saveDelay(r){
+  const i=r&&(mine.items||[]).find(x=>x.id===r.dataset.id);
+  if(!i||!pendDelay||pendDelay.id!==i.id)return dropDelay();
+  const w=r.querySelector('.dw'),n=r.querySelector('.dn'),m=r.querySelector('.dmsg');
+  const why=w.value,note=n.value.trim().slice(0,140);
+  if(!why){m.textContent='Pick a reason first.';m.hidden=false;w.focus();return}
+  if(why==='other'&&!note){m.textContent='Add a short note for Other.';m.hidden=false;n.focus();return}
+  const now=Date.now(),nx=fromHHMM(r.querySelector('.ie').value,mine.checkIn);
+  if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
+  if(i.eta&&(nx===null||nx>i.eta))i.delays=[...(Array.isArray(i.delays)?i.delays:[]),{from:i.eta,to:nx,why,note,at:now}].slice(-20);
+  i.eta=nx;pendDelay=null;save();renderMe();
+}
+if(ME){
+  ME.addEventListener('input',e=>{if(e.target.classList.contains('dn')&&pendDelay)pendDelay.note=e.target.value.trim()});
+  ME.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.classList.contains('dn')){e.preventDefault();saveDelay(e.target.closest('li[data-id]'))}});
 }
 
 /* ---- board controls ---- */
@@ -410,7 +472,8 @@ function setAuthMode(m){
 }
 function authErr(e){
   const c=(e&&e.code)||'';
-  const m={'auth/invalid-credential':'Wrong email or password.','auth/wrong-password':'Wrong email or password.','auth/user-not-found':'No account with that email. Create one instead.','auth/email-already-in-use':'That email already has an account. Sign in instead.','auth/weak-password':'Use a password of at least 6 characters.','auth/invalid-email':'That email address doesn\'t look right.','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/popup-closed-by-user':'Sign-in window was closed before finishing.','auth/unauthorized-domain':'This web address isn\'t allowed to sign in yet. Add it under Firebase Authentication → Settings → Authorized domains.'}[c];
+  const pwHelp='Wrong email or password. If you have ever used Continue with Google with this email, use that button instead: it replaces the password. Otherwise reset your password below.';
+  const m={'auth/invalid-credential':pwHelp,'auth/wrong-password':pwHelp,'auth/user-not-found':'No account with that email. Create one instead.','auth/email-already-in-use':'That email already has an account. Sign in instead.','auth/weak-password':'Use a password of at least 6 characters.','auth/invalid-email':'That email address doesn\'t look right.','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/popup-closed-by-user':'Sign-in window was closed before finishing.','auth/unauthorized-domain':'This web address isn\'t allowed to sign in yet. Add it under Firebase Authentication → Settings → Authorized domains.'}[c];
   $('aerr').textContent=m||('Couldn\'t sign in ('+(c||'unknown error')+').');$('aerr').hidden=false;
 }
 

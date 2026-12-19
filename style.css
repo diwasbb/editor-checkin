@@ -174,3 +174,12 @@ a{color:var(--lav)}
 .copy code{background:var(--field);border:1px solid var(--line2);border-radius:8px;padding:6px 10px;overflow-wrap:anywhere}
 @media(min-width:560px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(min-width:880px){.stats{grid-template-columns:repeat(6,minmax(0,1fr))}}
+/* ETA delays */
+.mylist .dl{grid-column:1/-1;font-size:13px;color:var(--lav)}
+.items .dl{grid-column:2/-1;font-size:13px;color:var(--lav)}
+.dly{grid-column:1/-1;display:grid;gap:8px;margin-top:4px;padding:12px;border:1px solid rgba(118,94,255,.45);border-radius:12px;background:rgba(118,94,255,.08)}
+.dq{font-weight:700;font-size:15px}
+.dq .sub{font-weight:500}
+.dacts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+.dlate{font-size:13px;color:var(--org)}
+.dhint{font-size:13px;color:var(--mute)}
