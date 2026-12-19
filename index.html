@@ -16,13 +16,12 @@
   <div>
     <div class="bar0">
       <p class="word">unchained<span class="role" id="wrole"></span></p>
-      <button type="button" id="out" class="lnk" hidden>Sign out</button>
+      <p class="acct"><span id="who"></span><button type="button" id="out" class="lnk" hidden>Sign out</button></p>
     </div>
     <div class="hd">
       <h1>Editor <em>check-in</em></h1>
       <p id="today"></p>
     </div>
-    <div class="stats" id="stats"></div>
   </div>
 </header>
 
@@ -52,13 +51,12 @@
   </div>
 </section>
 
-<main>
+<main class="solo ed">
   <section class="me" id="me" aria-labelledby="meh">
-    <div>
-      <h2 id="meh">Your dashboard</h2>
-      <p class="who" id="who"></p>
+    <div class="mehd">
+      <h2 id="meh">Your board</h2>
+      <p class="priv"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2h.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h.5Zm1.5 0h4V5a2 2 0 0 0-4 0v2Z"/></svg>Only you and your admin can see your jobs</p>
     </div>
-    <p class="priv" id="priv"></p>
     <p class="msg" id="mymsg" role="status" hidden></p>
     <div id="mebody"><p class="big">Loading your day…</p></div>
   </section>

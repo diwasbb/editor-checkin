@@ -92,7 +92,7 @@ function score(t,now,from,to){
   return{onTime,late,done,due,pct:due?onTime/due:null,active:cur||done>0||due>0};
 }
 
-function stats(list){$('stats').innerHTML=list.map(([l,v,a])=>`<div class="stat${a?' hot':''}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}
+function stats(list){if(!$('stats'))return;$('stats').innerHTML=list.map(([l,v,a])=>`<div class="stat${a?' hot':''}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}
 
 /* ---- team status + leaderboard (both pages) ---- */
 function srow(id,t,st,now){
@@ -205,7 +205,7 @@ function renderEditors(){
   $('mems').innerHTML=m.length?m.map(([id,d])=>`<li>${person(d)}<button type="button" class="rm" data-rm="${esc(id)}">Remove</button></li>`).join(''):'<li class="none">No editors approved yet.</li>';
 }
 
-/* ---- editor: your dashboard ---- */
+/* ---- editor: your board ---- */
 function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d').map(i=>i.eta||0));return !w?'':w<Date.now()?' · all your ETAs have passed':' · wrapping up around '+tm(w)}
 const isLate=(i,now)=>i.st!=='d'&&i.eta&&now>i.eta;
 function delayForm(i,pd,now){
@@ -232,41 +232,57 @@ function openDelay(r,i,v){
   r.insertAdjacentHTML('beforeend',delayForm(i,pendDelay,Date.now()));
   const b=r.querySelector('.dopen');if(b)b.hidden=true;
 }
-function row(i,now){
-  const k=esc(i.id),pd=pendDelay&&pendDelay.id===i.id&&i.st!=='d'&&i.eta?pendDelay:null,dl=delayTxt(i);
-  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button>${dl?`<p class="dl">${esc(dl)}</p>`:''}${i.st!=='d'&&i.eta?`<button type="button" class="lnk dopen"${pd?' hidden':''}>Delayed? Update ETA</button>`:''}${pd?delayForm(i,pd,now):''}</li>`;
+const LOCK='<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2h.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h.5Zm1.5 0h4V5a2 2 0 0 0-4 0v2Z"/></svg>';
+const openFolds=new Set();
+let dragId=null;
+const fold=(key,title,meta,body)=>`<details class="fold" data-fold="${key}"${openFolds.has(key)?' open':''}><summary><span>${title}</span>${meta?`<span class="meta">${esc(meta)}</span>`:''}</summary><div class="fbody">${body}</div></details>`;
+function relTxt(i,now){
+  if(i.st==='d')return i.done?'Delivered '+tm(i.done):'Delivered';
+  if(!i.eta)return 'No ETA yet';
+  return now>i.eta?dur(now-i.eta)+' late':'in '+dur(i.eta-now)+(i.miss?' · counted late':'');
+}
+function jobCard(i,now){
+  const k=esc(i.id),pd=pendDelay&&pendDelay.id===i.id&&i.st!=='d'&&i.eta?pendDelay:null,dl=delayTxt(i),d=i.st==='d';
+  return `<li data-id="${k}" class="job s-${esc(i.st)}${isLate(i,now)?' late':''}" draggable="true">
+<div class="jt"><label class="vh" for="t-${k}">Job</label><textarea id="t-${k}" class="it" rows="1" maxlength="120">${esc(i.t)}</textarea><button type="button" class="x" aria-label="Remove job">×</button></div>
+<div class="jm">${d?'':`<label class="vh" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}">`}<span class="rel">${esc(relTxt(i,now))}</span></div>
+${dl?`<p class="dl">${esc(dl)}</p>`:''}
+<div class="jf"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select>${!d&&i.eta?`<button type="button" class="lnk dopen"${pd?' hidden':''}>Delayed? Update ETA</button>`:''}</div>
+${pd?delayForm(i,pd,now):''}</li>`;
 }
 function workView(now){
-  const it=mine.items||[];
-  return `<div><p class="big">Working · <span id="dur">${dur(now-mine.checkIn)}</span></p>
-<p class="sub">Checked in at ${esc(tm(mine.checkIn))}<span id="wrapl">${esc(wrapTxt())}</span></p></div>
-<h3>Today's pipeline</h3>
-<ul id="mylist" class="mylist">${it.length?it.map(i=>row(i,now)).join(''):`<li class="none">Nothing yet. Add what you're cutting today, with an ETA so it counts on the leaderboard.</li>`}</ul>
-<form id="add" class="add" autocomplete="off"><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn">Add job</button></form>
-<label for="note" class="lab">Handoff note</label>
-<textarea id="note" rows="3" maxlength="600" placeholder="Blockers, files to pick up, anything your admin should know">${esc(mine.note||'')}</textarea>
-<button type="button" id="cout" class="btn dark">Check out</button>`;
+  const it=mine.items||[],n=it.length,done=it.filter(i=>i.st==='d').length;
+  const cols=ST.map(([s,l])=>{
+    const xs=it.filter(i=>i.st===s);
+    return `<section class="col c-${s}" data-col="${s}" aria-label="${l}"><header><span class="cd" aria-hidden="true"></span><h3>${l}</h3><span class="count">${xs.length}</span></header>
+<ul class="cl">${xs.length?xs.map(i=>jobCard(i,now)).join(''):`<li class="drop">${s==='q'&&!n?'Add your first job above':'Drop a job here'}</li>`}</ul></section>`;
+  }).join('');
+  return `<section class="shift k-work">
+<div class="sl"><span class="live"><i></i>Working</span><p class="clock" id="dur">${dur(now-mine.checkIn)}</p><p class="sub">Since ${esc(tm(mine.checkIn))}<span id="wrapl">${esc(wrapTxt())}</span></p></div>
+<div class="sp">${n?`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${Math.round(done/n*100)}%"></i></div><p class="cnt">${done} of ${n} delivered</p>`:'<p class="cnt">No jobs yet. Add them below with an ETA so they count.</p>'}</div>
+<div class="sa"><button type="button" id="cout" class="btn">Check out</button></div>
+</section>
+<form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
+<div id="mylist" class="kb">${cols}</div>`;
 }
 function offView(now){
   if(now-mine.checkOut>=12*H)return inView('');
-  const it=mine.items||[];
-  return `<div><p class="big">Checked out</p><p class="sub">${esc(tm(mine.checkIn))} – ${esc(tm(mine.checkOut))} · ${dur(mine.checkOut-mine.checkIn)}</p></div>
-${it.length?`<ul class="items">${it.map(i=>li(i,0,false,false)).join('')}</ul>`:''}
+  const it=mine.items||[],n=it.length,done=it.filter(i=>i.st==='d').length;
+  return `<section class="shift k-out"><div class="sl"><span class="live">Checked out</span><p class="clock">${dur(mine.checkOut-mine.checkIn)}</p><p class="sub">${esc(tm(mine.checkIn))} – ${esc(tm(mine.checkOut))}${n?' · '+done+' of '+n+' delivered':''}</p></div><div class="sa"><button type="button" id="undo" class="btn">Undo check out</button></div></section>
+${n?`<ul class="items done-list">${it.map(i=>li(i,0,false,false)).join('')}</ul>`:''}
 ${mine.note?`<p class="note"><b>Note</b>${esc(mine.note)}</p>`:''}
-<button type="button" id="undo" class="btn">Undo check out</button>
 ${inView('Next shift')}`;
 }
-const staleView=()=>`<div><p class="big">You're still checked in</p><p class="sub">Since ${esc(dayName(mine.checkIn))}, ${esc(tm(mine.checkIn))}. When did you finish?</p></div>
-<div class="fix"><label for="fixt" class="vh">Finished at</label><input type="time" id="fixt" value="18:00"><button type="button" id="fixb" class="btn">Set check-out</button></div>`;
+const staleView=()=>`<section class="shift k-stale"><div class="sl"><span class="live">Still checked in</span><p class="clock">Since ${esc(dayName(mine.checkIn))}</p><p class="sub">You checked in at ${esc(tm(mine.checkIn))} and didn't check out. When did you finish?</p></div>
+<div class="sa fix"><label for="fixt" class="vh">Finished at</label><input type="time" id="fixt" value="18:00"><button type="button" id="fixb" class="btn">Set check-out</button></div></section>`;
 const offList=()=>myOff||(()=>{const t=tdocs.get(me);return t&&Array.isArray(t.offDays)?t.offDays.filter(x=>typeof x==='string'):[]})();
-function offBox(st){
-  const today=wday(Date.now()),list=offList().filter(d=>d>=today).sort(),offToday=list.includes(today);
-  const ahead=list.filter(d=>d>today);
-  return `<h3>Days off</h3>
-${st!=='work'?(offToday?`<p class="sub">You're marked off today. Teammates see "Day off".</p><button type="button" class="btn" data-unoff="${today}">Cancel today's day off</button>`:`<button type="button" id="offtoday" class="btn">I'm off today</button>`):''}
-<div class="fix"><label for="offd" class="vh">Day off date</label><input type="date" id="offd" min="${today}"><button type="button" id="offadd" class="btn">Add day off</button></div>
-${ahead.length?`<ul class="offs">${ahead.map(d=>`<li><span>${esc(keyLabel(d))}</span><button type="button" class="rm" data-unoff="${esc(d)}">Remove</button></li>`).join('')}</ul>`:''}`;
+function offFold(){
+  const today=wday(Date.now()),ahead=offList().filter(d=>d>today).sort();
+  return fold('off','Days off',ahead.length?plural(ahead.length,'day')+' planned':'None planned',
+`<div class="fix"><label for="offd" class="vh">Day off date</label><input type="date" id="offd" min="${today}"><button type="button" id="offadd" class="btn">Add day off</button></div>
+${ahead.length?`<ul class="offs">${ahead.map(d=>`<li><span>${esc(keyLabel(d))}</span><button type="button" class="rm" data-unoff="${esc(d)}">Remove</button></li>`).join('')}</ul>`:'<p class="sub">Add the days you won\'t be working, so teammates see "Day off" instead of "Not in".</p>'}`);
 }
+const noteFold=()=>fold('note','Handoff note',mine.note?'Added':'For your admin',`<label for="note" class="vh">Handoff note</label><textarea id="note" rows="3" maxlength="600" placeholder="Blockers, files to pick up, anything your admin should know">${esc(mine.note||'')}</textarea>`);
 async function setOff(list){
   const cut=wday(Date.now()-40*DAY);
   myOff=[...new Set(list)].filter(d=>/^\d{4}-\d\d-\d\d$/.test(d)&&d>=cut).sort();
@@ -277,12 +293,12 @@ async function setOff(list){
 }
 function inView(lead){
   const left=mine?(mine.items||[]).filter(i=>i.st!=='d'):[];
-  const last=mine&&mine.checkIn&&mine.checkOut?`<p class="sub">Last shift ${esc(keyLabel(String(mine.date)))} · ${dur(mine.checkOut-mine.checkIn)}</p>`:'';
-  const offToday=offList().includes(wday(Date.now()));
-  return `${lead?`<p class="or">${lead}</p>`:offToday?`<div><p class="big">Day off</p><p class="sub">Enjoy it. You can still check in if plans change.</p></div>`:`<div><p class="big">Not checked in</p>${last}</div>`}
-${left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${plural(left.length,'unfinished job')}</label>`:''}
-<button type="button" id="cin" class="btn pri">Check in</button>
-<p class="hint">Starts a fresh shift. Add your jobs and their ETAs right after.</p>`;
+  const carry=left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${plural(left.length,'unfinished job')}</label>`:'';
+  if(lead)return `<section class="shift k-next"><div class="sl"><span class="live">${esc(lead)}</span><p class="sub">Starts a fresh board. Add your jobs and their ETAs right after.</p>${carry}</div><div class="sa"><button type="button" id="cin" class="btn pri">Check in</button></div></section>`;
+  const today=wday(Date.now()),offToday=offList().includes(today);
+  const last=mine&&mine.checkIn&&mine.checkOut?'Last shift '+keyLabel(String(mine.date))+' · '+dur(mine.checkOut-mine.checkIn):'';
+  return `<section class="shift hero k-${offToday?'dayoff':'none'}"><div class="sl"><span class="live">${offToday?'Day off':'Not checked in'}</span><p class="clock">${offToday?'Enjoy your day off':'Ready to start?'}</p><p class="sub">${esc(offToday?'You can still check in if plans change.':last||'Check in, then add your jobs with an ETA.')}</p>${carry}</div>
+<div class="sa"><button type="button" id="cin" class="btn pri">Check in</button>${offToday?`<button type="button" class="btn" data-unoff="${today}">Cancel day off</button>`:'<button type="button" id="offtoday" class="btn">I\'m off today</button>'}</div></section>`;
 }
 function renderMe(){
   if(!ME)return;
@@ -291,14 +307,31 @@ function renderMe(){
   if(readOnly){b.innerHTML=`<p class="big">No access</p><p>Your account can't save check-ins anymore. Ask your admin to approve you again.</p>`;return}
   if(!mSeen){b.innerHTML='<p class="big">Loading your day…</p>';return}
   const st=lastMe=myState(now);
-  b.innerHTML=(st==='work'?workView(now):st==='off'?offView(now):st==='stale'?staleView()+inView('Or start a new shift'):inView(''))+(st==='stale'?'':offBox(st));
+  const top=st==='work'?workView(now):st==='off'?offView(now):st==='stale'?staleView()+inView('Or start a new shift'):inView('');
+  b.innerHTML=top+(st==='stale'?'':`<div class="folds">${st==='work'?noteFold():''}${offFold()}</div>`);
+  for(const t of b.querySelectorAll('textarea.it'))fit(t);
 }
+// job titles wrap: grow the title box to fit its text
+function fit(t){t.style.height='auto';t.style.height=t.scrollHeight+'px'}
 function tickMe(){
   if(!mine||myState(Date.now())!=='work')return;
   const now=Date.now(),d=$('dur'),w=$('wrapl');
   if(d)d.textContent=dur(now-mine.checkIn);
   if(w)w.textContent=wrapTxt();
-  for(const r of document.querySelectorAll('#mylist li[data-id]')){const i=(mine.items||[]).find(x=>x.id===r.dataset.id);r.classList.toggle('late',!!(i&&isLate(i,now)))}
+  for(const r of document.querySelectorAll('#mylist li[data-id]')){
+    const i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i)continue;
+    r.classList.toggle('late',!!isLate(i,now));
+    const x=r.querySelector('.rel');if(x)x.textContent=relTxt(i,now);
+  }
+}
+function moveJob(id,st){
+  const i=(mine&&mine.items||[]).find(x=>x.id===id);
+  if(!i||!ST.some(([v])=>v===st)||i.st===st){renderMe();return}
+  const now=Date.now();
+  if(pendDelay&&pendDelay.id===id)pendDelay=null;
+  i.st=st;
+  if(st==='d'){i.done=now;if(i.eta&&now>i.eta)i.miss=1}else delete i.done;
+  save();renderMe();
 }
 
 /* ---- saving: private shift first, then the public status that holds no job names ---- */
@@ -381,12 +414,8 @@ if(ME){
     const r=el.closest('li[data-id]');if(!r)return;
     const i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i)return;
     const now=Date.now();
-    if(el.classList.contains('it')){const v=el.value.trim();if(!v){el.value=i.t;return}i.t=v}
-    else if(el.classList.contains('ist')){
-      i.st=el.value;
-      if(i.st==='d'){i.done=now;if(i.eta&&now>i.eta)i.miss=1;if(pendDelay&&pendDelay.id===i.id)dropDelay()}else delete i.done;
-      r.className='s-'+i.st;
-    }
+    if(el.classList.contains('it')){const v=el.value.replace(/\s+/g,' ').trim();if(!v){el.value=i.t;fit(el);return}i.t=v;el.value=v}
+    else if(el.classList.contains('ist')){moveJob(i.id,el.value);return}
     else if(el.classList.contains('ie')){
       const nx=fromHHMM(el.value,mine.checkIn);
       if(i.st!=='d'&&i.eta&&(nx===null||nx>i.eta)){
@@ -419,8 +448,23 @@ function saveDelay(r){
   i.eta=nx;pendDelay=null;save();renderMe();
 }
 if(ME){
-  ME.addEventListener('input',e=>{if(e.target.classList.contains('dn')&&pendDelay)pendDelay.note=e.target.value.trim()});
-  ME.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.classList.contains('dn')){e.preventDefault();saveDelay(e.target.closest('li[data-id]'))}});
+  ME.addEventListener('toggle',e=>{const f=e.target;if(f&&f.dataset&&f.dataset.fold){if(f.open)openFolds.add(f.dataset.fold);else openFolds.delete(f.dataset.fold)}},true);
+  ME.addEventListener('dragstart',e=>{
+    const c=e.target.closest&&e.target.closest('li.job');
+    if(!c||/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName))return;
+    dragId=c.dataset.id;e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',dragId)}catch(x){}
+    c.classList.add('dragging');
+  });
+  ME.addEventListener('dragend',()=>{dragId=null;for(const x of document.querySelectorAll('.dragging,.col.over'))x.classList.remove('dragging','over')});
+  ME.addEventListener('dragover',e=>{
+    const col=dragId&&e.target.closest&&e.target.closest('.col');if(!col)return;
+    e.preventDefault();e.dataTransfer.dropEffect='move';
+    for(const x of document.querySelectorAll('.col.over'))if(x!==col)x.classList.remove('over');
+    col.classList.add('over');
+  });
+  ME.addEventListener('drop',e=>{const col=dragId&&e.target.closest&&e.target.closest('.col');if(!col)return;e.preventDefault();const id=dragId;dragId=null;moveJob(id,col.dataset.col)});
+  ME.addEventListener('input',e=>{if(e.target.classList.contains('dn')&&pendDelay)pendDelay.note=e.target.value.trim();if(e.target.classList.contains('it'))fit(e.target)});
+  ME.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.classList.contains('it')){e.preventDefault();e.target.blur();return}if(e.key==='Enter'&&e.target.classList.contains('dn')){e.preventDefault();saveDelay(e.target.closest('li[data-id]'))}});
 }
 
 /* ---- board controls ---- */
@@ -512,8 +556,7 @@ function start(u){
   if(boot)return;
   me=u.uid;names[me]=myName;db=DB;boot=true;
   document.body.classList.remove('gated');$('out').hidden=false;
-  if($('who'))$('who').textContent='Signed in as '+myName;
-  if($('priv'))$('priv').textContent="Only you and your admin can see your jobs. Teammates see whether you're working and your on-time score.";
+  if($('who'))$('who').textContent=myName;
   renderMe();renderTeam();renderOwn();renderHours();renderEditors();
   const lt=setTimeout(()=>{if(!tReady)say('bmsg',tSeen?'Showing saved data. The board may be out of date.':"Can't reach the board yet. Still trying…")},10000);
   db.collection('team').onSnapshot(q=>{
