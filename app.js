@@ -276,6 +276,7 @@ ${top}
 <div class="sp">${n?`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${Math.round(done/n*100)}%"></i></div><p class="cnt">${done} of ${n} delivered</p>`:'<p class="cnt">No jobs yet. Add them below with an ETA so they count.</p>'}</div>
 <div class="sa">${ob?'<button type="button" id="back" class="btn pri">I\'m back</button>':'<button type="button" id="brk" class="btn">Take a break</button>'}<button type="button" id="cout" class="btn">Check out</button></div>
 </section>
+${ob?'':pomoView()}
 <form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
 <div id="mylist" class="kb">${cols}</div>`;
 }
@@ -410,9 +411,9 @@ if(ME){
     if(t.classList.contains('dcancel'))return dropDelay();
     if(t.classList.contains('dopen')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||!i.eta)return;openDelay(r,i,hhmm(i.eta));const d=r.querySelector('.dt');if(d){d.focus();if(d.showPicker)try{d.showPicker()}catch(e){}}return}
     if(t.classList.contains('dsave'))return saveDelay(t.closest('li[data-id]'));
-    if(t.id==='brk'){if(openBrk(mine))return;mine.breaks=[...brkList(mine),{s:Date.now(),e:null}].slice(-30);save();renderMe();return}
+    if(t.id==='brk'){if(openBrk(mine))return;pPause();mine.breaks=[...brkList(mine),{s:Date.now(),e:null}].slice(-30);save();renderMe();return}
     if(t.id==='back'){const b=openBrk(mine);if(b)b.e=Date.now();save();renderMe();return}
-    if(t.id==='cout'){pendDelay=null;mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();const b=openBrk(mine);if(b)b.e=mine.checkOut;save();renderMe();return}
+    if(t.id==='cout'){pendDelay=null;pStop();mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();const b=openBrk(mine);if(b)b.e=mine.checkOut;save();renderMe();return}
     if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
     if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;const b=openBrk(mine);if(b)b.e=Math.max(b.s,v);save();renderMe();return}
     if(t.classList.contains('x')){const id=t.closest('li').dataset.id;if(pendDelay&&pendDelay.id===id)pendDelay=null;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
@@ -658,3 +659,143 @@ if(String(firebaseConfig.apiKey||'').startsWith('PASTE')){
     ADMIN?enterAdmin(u):enterEditor(u);
   });
 }
+
+// ---- installable app: install button, offline screen, new-version notice
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+let installEvt=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e});
+addEventListener('appinstalled',()=>{installEvt=null;if($('inst'))$('inst').hidden=true});
+function instSteps(){
+  const ua=navigator.userAgent,ios=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+  const firefox=/Firefox|FxiOS/.test(ua),safari=/Safari\//.test(ua)&&!/Chrome|Chromium|CriOS|Edg|OPR|FxiOS|Firefox/.test(ua);
+  if(ios)return['On iPhone or iPad','Tap the Share button (the square with an arrow), then <b>Add to Home Screen</b>, then <b>Add</b>.','Open it from your home screen and sign in once more. The app keeps its own sign-in, separate from the browser.'];
+  if(firefox)return['Firefox can\'t install apps','Open this page in Chrome, Edge, Brave or Safari, then press <b>Install app</b> there.'];
+  if(safari)return['In Safari on a Mac','Open the <b>File</b> menu and choose <b>Add to Dock</b>.','It then opens from your Dock in its own window.'];
+  if(/Android/.test(ua))return['On Android','Open the browser menu (⋮) and choose <b>Install app</b> or <b>Add to Home screen</b>.'];
+  return['In Chrome, Edge or Brave','Click the install icon at the right end of the address bar (a screen with a down arrow), or open the browser menu and choose <b>Install</b>.','It then opens from your Dock, Start menu or taskbar in its own window.'];
+}
+function showInstall(){
+  if(installEvt){const e=installEvt;e.prompt();e.userChoice.finally(()=>{if(installEvt===e)installEvt=null});return}
+  const[h,...ps]=instSteps();let d=$('instd');
+  if(!d){d=document.createElement('dialog');d.id='instd';d.className='instd';document.body.appendChild(d);
+    d.addEventListener('click',e=>{if(e.target===d||e.target.id==='instx')d.close()})}
+  d.innerHTML=`<h2>Install the app</h2><p class="sub">${h}</p>${ps.map(p=>`<p>${p}</p>`).join('')}<button type="button" class="btn" id="instx">Got it</button>`;
+  d.showModal();
+}
+if($('inst')){$('inst').hidden=standalone();$('inst').addEventListener('click',showInstall)}
+if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register(new URL('sw.js',import.meta.url).href).catch(()=>{});
+// Installed apps have no reload button, so say when a newer version is live.
+const myV=new URL(import.meta.url).searchParams.get('v');let lastChk=0;
+async function checkUpdate(){
+  if(!myV||$('updb')||Date.now()-lastChk<5*6e4)return;lastChk=Date.now();
+  try{
+    const m=(await (await fetch(location.pathname+'?fresh='+Date.now(),{cache:'no-store'})).text()).match(/app\.js\?v=([\w.-]+)/);
+    if(!m||m[1]===myV)return;
+    const b=document.createElement('div');b.id='updb';b.className='updb';b.setAttribute('role','status');
+    b.innerHTML='<span>A new version is ready.</span><button type="button" class="btn">Reload</button>';
+    b.querySelector('button').addEventListener('click',()=>location.reload());document.body.appendChild(b);
+  }catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
+setInterval(checkUpdate,15*6e4);
+
+// ---- pomodoro focus timer: personal, kept on this device only, never synced
+// and never subtracted from hours. Focus blocks, short breaks, a long break
+// after every 4th focus block.
+const PLEN={'25':{f:25,s:5,l:15},'50':{f:50,s:10,l:20}};
+const PLAB={f:'Focus',s:'Short break',l:'Long break'};
+const ICO={reset:'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10a5.5 5.5 0 1 0 1.7-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.5 2.8v3.6h3.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  skip:'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5l7 5.5-7 5.5z" fill="currentColor"/><path d="M15 4.5v11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'};
+let P=null,pKey='',pTimer=0,actx=null;const baseTitle=document.title;
+const mmss=ms=>{const t=Math.ceil(ms/1000);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+function pState(){
+  if(!me)return null;
+  if(pKey!=='pomo:'+me){pKey='pomo:'+me;try{P=JSON.parse(localStorage.getItem(pKey))}catch(e){P=null}}
+  if(!P||typeof P!=='object'||!PLAB[P.mode])P={mode:'f',run:false,end:0,left:null,n:0,len:'25',day:'',today:0};
+  if(!PLEN[P.len])P.len='25';
+  const now=Date.now(),d=wday(now);if(P.day!==d){P.day=d;P.today=0}
+  // never more time left than a whole block (e.g. after the device clock changed)
+  if(P.run&&P.end-now>pTot(P.mode))P.end=now+pTot(P.mode);
+  if(P.left!=null&&!(P.left>=0&&P.left<=pTot(P.mode)))P.left=null;
+  return P;
+}
+const pSave=()=>{try{localStorage.setItem(pKey,JSON.stringify(P))}catch(e){}};
+const pTot=m=>PLEN[P.len][m]*6e4;
+const pLeft=now=>P.run?Math.max(0,P.end-now):P.left!=null?P.left:pTot(P.mode);
+function pArm(){clearTimeout(pTimer);if(P&&P.run)pTimer=setTimeout(pTick,Math.max(0,P.end-Date.now())+60)}
+function pomoView(){
+  if(!pState())return '';
+  const now=Date.now(),left=pLeft(now),tot=pTot(P.mode),brk=P.mode!=='f';
+  const go=P.run?'Pause':left<tot?'Resume':brk?'Start break':'Start focus';
+  const dots=[0,1,2,3].map(i=>`<i class="${i<P.n?'on':''}"></i>`).join('');
+  return `<section class="pomo m-${P.mode}${P.run?' run':''}" aria-label="Focus timer">
+<div class="pl"><span class="pk">${PLAB[P.mode]}</span><p class="pc" id="pclock">${mmss(left)}</p></div>
+<div class="pm"><div class="pbar"><i id="pbar" style="width:${Math.round((1-left/tot)*1000)/10}%"></i></div><p class="sub"><span class="pd" role="img" aria-label="${P.n} of 4 focus blocks before a long break">${dots}</span><span>${P.today?plural(P.today,'focus block')+' today':'Focus, then a short break'}</span></p></div>
+<div class="pa"><label class="vh" for="plen">Minutes of focus and break</label><select id="plen" class="plen" title="Minutes of focus / break">${Object.keys(PLEN).map(v=>`<option value="${v}"${P.len===v?' selected':''}>${v} / ${PLEN[v].s}</option>`).join('')}</select>
+<button type="button" class="btn pgo" data-pomo="go">${go}</button><button type="button" class="btn pic" data-pomo="reset" aria-label="Restart this block" title="Restart this block">${ICO.reset}</button><button type="button" class="btn pic" data-pomo="skip" aria-label="${brk?'Skip break':'Skip to break'}" title="${brk?'Skip break':'Skip to break'}">${ICO.skip}</button></div>
+</section>`;
+}
+function pRender(){const el=document.querySelector('.pomo');if(el)el.outerHTML=pomoView();pTitle(Date.now())}
+function pTitle(now){document.title=P&&P.run?mmss(pLeft(now))+' '+PLAB[P.mode]+' · Check-in':baseTitle}
+function pAdvance(done,at){
+  // done: the block ran to the end (count it, start a break automatically)
+  if(P.mode==='f'){
+    if(done){P.n++;P.today++}
+    P.mode=P.n>=4?'l':'s';
+    P.run=done;P.end=done?at+pTot(P.mode):0;P.left=null;
+  }else{
+    if(P.mode==='l')P.n=0;
+    P.mode='f';P.run=false;P.end=0;P.left=null;
+  }
+}
+function chime(up){
+  try{
+    actx=actx||new(window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume();
+    const t0=actx.currentTime+.05;
+    (up?[523.25,659.25,783.99]:[783.99,659.25,523.25]).forEach((f,i)=>{const o=actx.createOscillator(),g=actx.createGain(),t=t0+i*.2;
+      o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.2,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+1.1);
+      o.connect(g).connect(actx.destination);o.start(t);o.stop(t+1.2)});
+  }catch(e){}
+}
+async function pNotify(title,body){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  const o={body,tag:'pomo',renotify:true,icon:new URL('icons/icon-192.png',import.meta.url).href};
+  try{const r=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(r){await r.showNotification(title,o);return}}catch(e){}
+  try{new Notification(title,o)}catch(e){}
+}
+function pTick(){
+  if(!me||!P)return;
+  const now=Date.now();
+  // the shift ended or a break started elsewhere: stop counting
+  if(P.run&&mSeen&&(!mine||myState(now)!=='work'||openBrk(mine))){pPause();return}
+  let ended=null;
+  while(P.run&&now>=P.end){ended={mode:P.mode,late:now-P.end>9e4};pAdvance(true,P.end)}
+  if(ended){
+    pSave();pArm();pRender();
+    if(!ended.late){
+      const wasFocus=ended.mode==='f';chime(!wasFocus);
+      if(wasFocus)pNotify('Focus block done',`Take ${PLEN[P.len][P.mode]} minutes. Your break has started.`);
+      else pNotify('Break\'s over','Ready for the next focus block? Press Start focus.');
+    }
+    return;
+  }
+  const c=$('pclock'),b=$('pbar');
+  if(P.run){const l=pLeft(now);if(c)c.textContent=mmss(l);if(b)b.style.width=Math.round((1-l/pTot(P.mode))*1000)/10+'%'}
+  pTitle(now);
+}
+function pPause(){if(!P||!P.run)return;P.left=pLeft(Date.now());P.run=false;P.end=0;pSave();pArm();pRender()}
+function pStop(){if(!P)return;P.run=false;P.end=0;P.left=null;P.mode='f';P.n=0;pSave();pArm();pTitle(Date.now())}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-pomo]');if(!b||!pState())return;
+  const now=Date.now(),a=b.dataset.pomo;
+  if(a==='go'){
+    if(P.run){pPause();return}
+    if('Notification' in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{});
+    chime.ready||(actx=actx||new(window.AudioContext||window.webkitAudioContext)(),actx.resume&&actx.resume(),chime.ready=1);
+    P.end=now+pLeft(now);P.run=true;P.left=null;
+  }else if(a==='reset'){P.left=null;if(P.run)P.end=now+pTot(P.mode)}
+  else if(a==='skip')pAdvance(false,now);
+  pSave();pArm();pRender();
+});
+document.addEventListener('change',e=>{if(e.target.id!=='plen'||!pState())return;P.len=e.target.value;if(!P.run)P.left=null;pSave();pRender()});
+setInterval(pTick,1000);

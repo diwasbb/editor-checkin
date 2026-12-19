@@ -5,18 +5,26 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Editor check-in admin</title>
 <meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Check-in Admin">
+<link rel="apple-touch-icon" href="../icons/admin-apple-touch-icon.png">
+<link rel="icon" type="image/png" href="../icons/admin-favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../style.css?v=4">
+<link rel="stylesheet" href="../style.css?v=6">
 </head>
 <body data-mode="admin" class="gated">
 <header class="top">
   <div>
     <div class="bar0">
       <p class="word">unchained<span class="role" id="wrole">Admin</span></p>
-      <button type="button" id="out" class="lnk" hidden>Sign out</button>
+      <p class="acct"><button type="button" id="inst" class="lnk" hidden>Install app</button><button type="button" id="out" class="lnk" hidden>Sign out</button></p>
     </div>
     <div class="hd">
       <h1>Editor <em>check-in</em></h1>
@@ -98,6 +106,6 @@
     <p class="foot">Each shift is filed under the Nepal date it started and stays open until the editor checks out. Clock times show in your own time zone.</p>
   </div>
 </main>
-<script type="module" src="../app.js?v=4"></script>
+<script type="module" src="../app.js?v=6"></script>
 </body>
 </html>

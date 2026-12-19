@@ -16,3 +16,13 @@ Static files on GitHub Pages. Sign-in and data are on Firebase (free Spark plan)
 ## Updating
 
 When `app.js` or `style.css` changes, bump the `?v=` number on both in `index.html` and `admin/index.html`, so browsers never run cached code against a newer page.
+
+## Install as an app
+
+Both pages can be installed so they open in their own window, without the browser bar:
+
+- **iPhone or iPad:** open the link in Safari, tap Share, then Add to Home Screen.
+- **Mac:** in Safari, File → Add to Dock. In Chrome, Edge or Brave, use the install icon in the address bar.
+- **Windows:** in Chrome or Edge, use the install icon in the address bar.
+
+The **Install app** link in the header shows these steps for the device in use. The installed app loads fresh from the site each time, shows an offline screen with no connection, and offers a Reload button when a newer version goes live.
