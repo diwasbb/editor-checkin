@@ -12,3 +12,7 @@ Static files on GitHub Pages. Sign-in and data are on Firebase (free Spark plan)
 1. Create a Firebase project, add a **Web app**, and paste its config into `config.js`.
 2. **Authentication** → Sign-in method: turn on **Google** and **Email/Password**. Under Settings → Authorized domains, add the GitHub Pages domain.
 3. **Firestore Database** → create it, then paste the access rules under Rules and publish.
+
+## Updating
+
+When `app.js` or `style.css` changes, bump the `?v=` number on both in `index.html` and `admin/index.html`, so browsers never run cached code against a newer page.
