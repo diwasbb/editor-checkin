@@ -183,3 +183,6 @@ a{color:var(--lav)}
 .dacts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
 .dlate{font-size:13px;color:var(--org)}
 .dhint{font-size:13px;color:var(--mute)}
+.dopen{grid-column:1/-1;justify-self:start;min-height:36px;font-size:14px;font-weight:700}
+.dtrow{display:grid;grid-template-columns:auto minmax(0,10rem);gap:10px;align-items:center}
+.dtrow label{font-size:14px;font-weight:700;color:var(--mute)}

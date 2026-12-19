@@ -210,8 +210,9 @@ function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d').
 const isLate=(i,now)=>i.st!=='d'&&i.eta&&now>i.eta;
 function delayForm(i,pd,now){
   const k=esc(i.id);
-  return `<div class="dly" role="group" aria-label="Reason for moving the ETA"><p class="dq">Why is this moving? <span class="sub">It was due ${esc(tm(i.eta))}.</span></p>
-<label class="vh" for="dw-${k}">Reason</label><select id="dw-${k}" class="dw"><option value="">Pick a reason</option>${RS.map(([v,l])=>`<option value="${v}"${v===pd.why?' selected':''}>${l}</option>`).join('')}</select>
+  return `<div class="dly" role="group" aria-label="Update the ETA"><p class="dq">Update ETA <span class="sub">Was due ${esc(tm(i.eta))}</span></p>
+<div class="dtrow"><label for="dt-${k}">New ETA</label><input id="dt-${k}" class="dt" type="time" value="${esc(pd.v||'')}"></div>
+<label class="vh" for="dw-${k}">Reason</label><select id="dw-${k}" class="dw"><option value="">Why the delay? Pick a reason</option>${RS.map(([v,l])=>`<option value="${v}"${v===pd.why?' selected':''}>${l}</option>`).join('')}</select>
 <label class="vh" for="dn-${k}">Note</label><input id="dn-${k}" class="dn" maxlength="140" placeholder="${pd.why==='other'?'What happened? Needed for Other':'Short note, optional'}" value="${esc(pd.note||'')}">
 <div class="dacts"><button type="button" class="btn sm dsave">Save new ETA</button><button type="button" class="lnk dcancel">Keep ${esc(tm(i.eta))}</button></div>
 <p class="${now>i.eta?'dlate">The old ETA has already passed, so this job counts as late either way.':'dhint">Moving it before it\'s due doesn\'t count against you. Your admin sees the reason.'}</p>
@@ -223,10 +224,17 @@ function dropDelay(){
   const r=document.querySelector('#mylist li[data-id="'+CSS.escape(id)+'"]');if(!r)return;
   const f=r.querySelector('.dly');if(f)f.remove();
   const e=r.querySelector('.ie');if(e&&i)e.value=i.eta?hhmm(i.eta):'';
+  const b=r.querySelector('.dopen');if(b)b.hidden=false;
+}
+function openDelay(r,i,v){
+  if(pendDelay&&pendDelay.id!==i.id)dropDelay();
+  pendDelay={id:i.id,v,why:'',note:''};
+  r.insertAdjacentHTML('beforeend',delayForm(i,pendDelay,Date.now()));
+  const b=r.querySelector('.dopen');if(b)b.hidden=true;
 }
 function row(i,now){
   const k=esc(i.id),pd=pendDelay&&pendDelay.id===i.id&&i.st!=='d'&&i.eta?pendDelay:null,dl=delayTxt(i);
-  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button>${dl?`<p class="dl">${esc(dl)}</p>`:''}${pd?delayForm(i,pd,now):''}</li>`;
+  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button>${dl?`<p class="dl">${esc(dl)}</p>`:''}${i.st!=='d'&&i.eta?`<button type="button" class="lnk dopen"${pd?' hidden':''}>Delayed? Update ETA</button>`:''}${pd?delayForm(i,pd,now):''}</li>`;
 }
 function workView(now){
   const it=mine.items||[];
@@ -351,6 +359,7 @@ if(ME){
     if(t.id==='cin')return checkIn(t);
     if(!mine)return;
     if(t.classList.contains('dcancel'))return dropDelay();
+    if(t.classList.contains('dopen')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||!i.eta)return;openDelay(r,i,hhmm(i.eta));const d=r.querySelector('.dt');if(d){d.focus();if(d.showPicker)try{d.showPicker()}catch(e){}}return}
     if(t.classList.contains('dsave'))return saveDelay(t.closest('li[data-id]'));
     if(t.id==='cout'){pendDelay=null;mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();save();renderMe();return}
     if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
@@ -366,6 +375,7 @@ if(ME){
   ME.addEventListener('change',e=>{
     const el=e.target;if(!mine)return;
     if(el.id==='note'){mine.note=el.value.trim();save();return}
+    if(el.classList.contains('dt')){if(pendDelay)pendDelay.v=el.value;const ie=el.closest('li[data-id]').querySelector('.ie');if(ie)ie.value=el.value;return}
     if(el.classList.contains('dw')){if(pendDelay)pendDelay.why=el.value;const n=el.closest('.dly').querySelector('.dn');if(n)n.placeholder=el.value==='other'?'What happened? Needed for Other':'Short note, optional';return}
     if(el.classList.contains('dn')){if(pendDelay)pendDelay.note=el.value.trim();return}
     const r=el.closest('li[data-id]');if(!r)return;
@@ -381,13 +391,11 @@ if(ME){
       const nx=fromHHMM(el.value,mine.checkIn);
       if(i.st!=='d'&&i.eta&&(nx===null||nx>i.eta)){
         // pushed later or cleared: nothing saves until they give a reason
-        if(pendDelay&&pendDelay.id!==i.id)dropDelay();
-        const had=!!pendDelay;
-        pendDelay=Object.assign(had?pendDelay:{id:i.id,why:'',note:''},{v:el.value});
-        if(!had){r.insertAdjacentHTML('beforeend',delayForm(i,pendDelay,now));const w=r.querySelector('.dw');if(w&&document.activeElement!==el)w.focus()}
+        if(pendDelay&&pendDelay.id===i.id){pendDelay.v=el.value;const d=r.querySelector('.dt');if(d)d.value=el.value;return}
+        openDelay(r,i,el.value);
         return;
       }
-      if(pendDelay&&pendDelay.id===i.id){pendDelay=null;const f=r.querySelector('.dly');if(f)f.remove()}
+      if(pendDelay&&pendDelay.id===i.id){pendDelay=null;const f=r.querySelector('.dly');if(f)f.remove();const b=r.querySelector('.dopen');if(b)b.hidden=false}
       if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
       i.eta=nx;
     }
@@ -399,11 +407,13 @@ if(ME){
 function saveDelay(r){
   const i=r&&(mine.items||[]).find(x=>x.id===r.dataset.id);
   if(!i||!pendDelay||pendDelay.id!==i.id)return dropDelay();
-  const w=r.querySelector('.dw'),n=r.querySelector('.dn'),m=r.querySelector('.dmsg');
-  const why=w.value,note=n.value.trim().slice(0,140);
+  const w=r.querySelector('.dw'),n=r.querySelector('.dn'),m=r.querySelector('.dmsg'),dt=r.querySelector('.dt');
+  const why=w.value,note=n.value.trim().slice(0,140),now=Date.now(),nx=fromHHMM(dt?dt.value:r.querySelector('.ie').value,mine.checkIn);
+  const mins=t=>Math.floor(t/6e4);
+  if(nx!==null&&mins(nx)===mins(i.eta)){m.textContent='Pick the new ETA first.';m.hidden=false;if(dt)dt.focus();return}
+  if(nx!==null&&mins(nx)<mins(i.eta)){if(i.st!=='d'&&now>i.eta)i.miss=1;i.eta=nx;pendDelay=null;save();renderMe();return}
   if(!why){m.textContent='Pick a reason first.';m.hidden=false;w.focus();return}
   if(why==='other'&&!note){m.textContent='Add a short note for Other.';m.hidden=false;n.focus();return}
-  const now=Date.now(),nx=fromHHMM(r.querySelector('.ie').value,mine.checkIn);
   if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
   if(i.eta&&(nx===null||nx>i.eta))i.delays=[...(Array.isArray(i.delays)?i.delays:[]),{from:i.eta,to:nx,why,note,at:now}].slice(-20);
   i.eta=nx;pendDelay=null;save();renderMe();
