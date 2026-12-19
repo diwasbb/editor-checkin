@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Editor check-in admin</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body data-mode="admin" class="gated">
+<header class="top">
+  <div>
+    <div class="bar0">
+      <p class="word">unchained<span class="role" id="wrole">Admin</span></p>
+      <button type="button" id="out" class="lnk" hidden>Sign out</button>
+    </div>
+    <div class="hd">
+      <h1>Editor <em>check-in</em></h1>
+      <p id="today"></p>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+</header>
+
+<section class="gate" aria-labelledby="gt">
+  <div class="gbox">
+    <h2 id="gt">Loading…</h2>
+    <p class="sub" id="gm"></p>
+    <div id="authui" hidden>
+      <button type="button" id="gg" class="btn pri">Continue with Google</button>
+      <p class="or2">or use your email</p>
+      <form id="af" class="af" novalidate>
+        <label for="an" id="anl" hidden>Your name</label>
+        <input id="an" autocomplete="name" hidden>
+        <label for="ae">Email</label>
+        <input id="ae" type="email" autocomplete="email">
+        <label for="ap">Password</label>
+        <input id="ap" type="password" autocomplete="current-password" minlength="6">
+        <button class="btn dark" id="asub">Sign in</button>
+      </form>
+      <p class="err" id="aerr" role="alert" hidden></p>
+      <p class="sub"><button type="button" id="amode" class="lnk">First time? Create the admin account</button> · <button type="button" id="areset" class="lnk">Forgot password?</button></p>
+    </div>
+    <div id="waitui" hidden>
+      <button type="button" id="vfy" class="btn" hidden>Send verification email</button>
+      <button type="button" id="gout" class="btn">Sign out</button>
+    </div>
+  </div>
+</section>
+
+<main class="solo">
+  <div class="right">
+    <p class="msg" id="bmsg" role="status" hidden></p>
+    <section class="blk" aria-labelledby="oh">
+      <div class="th">
+        <div><h2 id="oh">Team today</h2><p class="sub" id="osub"></p></div>
+        <div class="dp">
+          <label for="day">Day</label>
+          <input type="date" id="day">
+          <button type="button" id="tod" class="btn" hidden>Back to today</button>
+        </div>
+      </div>
+      <div id="board" class="board"><p class="empty">Loading the team…</p></div>
+    </section>
+    <div class="duo">
+      <section class="blk" aria-labelledby="lh">
+        <div class="th">
+          <h2 id="lh">Leaderboard</h2>
+          <div class="seg" id="seg" role="group" aria-label="Leaderboard period">
+            <button type="button" data-m="day" aria-pressed="true">Daily</button>
+            <button type="button" data-m="week" aria-pressed="false">Weekly</button>
+            <button type="button" data-m="month" aria-pressed="false">Monthly</button>
+          </div>
+        </div>
+        <p class="sub" id="lbr"></p>
+        <ol class="lb" id="lb"><li class="none">Loading…</li></ol>
+        <p class="foot">Ranked by jobs delivered by their ETA. A job counts as late once its ETA passes, even if the ETA is pushed back later. Jobs with no ETA don't count.</p>
+      </section>
+      <section class="blk" aria-labelledby="hh">
+        <div class="th"><h2 id="hh">Hours and days off</h2></div>
+        <div class="scroll"><table class="tbl"><thead><tr><th>Editor</th><th>Today</th><th>7 days</th><th>30 days</th><th>Days off</th></tr></thead><tbody id="hbody"></tbody></table></div>
+        <p class="foot">Hours from finished shifts plus any shift still open. Days off over the last 30 days.</p>
+      </section>
+      <section class="blk" aria-labelledby="mh">
+        <div class="th"><h2 id="mh">Editors</h2></div>
+        <p class="copy">Editor page: <code id="elink"></code> <button type="button" id="ecopy" class="btn sm">Copy</button></p>
+        <h3 class="h3s">Waiting for approval</h3>
+        <ul class="offs" id="reqs"><li class="none">Loading…</li></ul>
+        <h3 class="h3s">Approved</h3>
+        <ul class="offs" id="mems"><li class="none">Loading…</li></ul>
+        <p class="foot">Editors create an account on the editor page, then wait here for you to approve them. Removing an editor takes them off the board and blocks their access.</p>
+      </section>
+    </div>
+    <p class="foot">Each shift is filed under the Nepal date it started and stays open until the editor checks out. Clock times show in your own time zone.</p>
+  </div>
+</main>
+<script type="module" src="../app.js"></script>
+</body>
+</html>

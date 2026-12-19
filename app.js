@@ -1,0 +1,526 @@
+// Editor check-in: one script for both pages.
+// index.html (data-mode="editor"): each editor's own dashboard, who's working, leaderboard.
+// admin/index.html (data-mode="admin"): every pipeline, history, leaderboard, hours, editor approvals.
+// Privacy is enforced by firestore.rules, not by this script.
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {getAuth,onAuthStateChanged,GoogleAuthProvider,signInWithPopup,signInWithRedirect,createUserWithEmailAndPassword,signInWithEmailAndPassword,sendPasswordResetEmail,sendEmailVerification,updateProfile,signOut} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {initializeFirestore,doc,collection,getDoc,getDocs,setDoc,deleteDoc,onSnapshot,query,where} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import {firebaseConfig} from './config.js';
+
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const H=36e5,M=6e4,DAY=24*H;
+const NPT=(5*60+45)*M,OPEN=18*H; // Nepal is UTC+5:45; a shift is filed under the Nepal date it started and stays open until check-out
+const ST=[['q','Up next'],['e','Editing'],['b','Blocked'],['r','In review'],['d','Delivered']];
+const STN=Object.fromEntries(ST);
+const LB={day:['Today',0],week:['Last 7 days',6],month:['Last 30 days',29]};
+const pad=n=>String(n).padStart(2,'0');
+const wday=t=>{const d=new Date(t+NPT);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())};
+const keyLabel=(k,long)=>new Date(k+'T12:00:00Z').toLocaleDateString([],long?{weekday:'long',month:'long',day:'numeric',timeZone:'UTC'}:{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'});
+const tm=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const dayName=t=>new Date(t).toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+const dur=ms=>{ms=Math.max(0,ms);const h=Math.floor(ms/H),m=Math.floor(ms%H/M);return h?h+'h '+m+'m':m+'m'};
+const hhmm=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
+const fromHHMM=(v,base)=>{if(!v)return null;const[h,m]=v.split(':').map(Number);const d=new Date(base);d.setHours(h,m,0,0);let t=d.getTime();if(t<base-6*H)t+=DAY;return t};
+const clone=o=>JSON.parse(JSON.stringify(o));
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const plural=(n,w)=>n+' '+w+(n===1?'':'s');
+const ADMIN=document.body.dataset.mode==='admin';
+const ME=$('me'),dayIn=$('day');
+
+let fs=null,auth=null,db=null,me=null,myName='',isOwner=false,readOnly=false,boot=false;
+let tdocs=new Map(),tSeen=false,tReady=false;   // team/<uid>: public status, no job names
+let mine=null,mSeen=false,myOff=null;             // pipes/<my uid>: my private shift
+let pdocs=new Map(),pSeen=false,hist=null;        // admin: pipes/*
+let reqs=new Map(),mems=new Map();                // admin: requests/*, members/*
+let names={},pend=null,busy=false,lastMe=null,lbMode='day',pendingName='',authMode='in';
+let viewDay=wday(Date.now());
+
+function setToday(){const t=wday(Date.now());if(dayIn)dayIn.max=t;$('today').textContent=keyLabel(t,true);return t}
+setToday();if(dayIn)dayIn.value=viewDay;
+
+const say=(id,t)=>{const e=$(id);if(e){e.textContent=t;e.hidden=!t}};
+const nm=id=>names[id]||(id===me?'You':'Someone');
+const initial=n=>esc((n.trim()[0]||'?').toUpperCase());
+const youTag=id=>id===me&&!ADMIN?' <small>(you)</small>':'';
+const focusedIn=()=>{const a=document.activeElement;return !!ME&&!!a&&ME.contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)};
+
+function liveState(s,now,today){
+  const off=!!s&&Array.isArray(s.offDays)&&s.offDays.includes(today);
+  if(!s||!s.checkIn)return off?'dayoff':'none';
+  if(!s.checkOut)return now-s.checkIn<OPEN?'work':'stale';
+  return s.date===today||now-s.checkOut<12*H?'out':off?'dayoff':'none';
+}
+const histState=s=>!s||!s.checkIn?'none':s.checkOut?'out':'stale';
+function myState(now){
+  if(!mine||!mine.checkIn)return 'none';
+  if(!mine.checkOut)return now-mine.checkIn<OPEN?'work':'stale';
+  return 'off';
+}
+
+/* on-time maths: a job is late once its ETA has passed undelivered (miss sticks even if the ETA moves) */
+function calc(items,now){
+  let n=0,done=0,onTime=0,lateDone=0,overdue=0;
+  for(const i of items){
+    n++;
+    if(i.st==='d'){done++;if(i.miss||(i.eta&&i.done&&i.done>i.eta))lateDone++;else if(i.eta)onTime++}
+    else if(i.miss||(i.eta&&now>i.eta))overdue++;
+  }
+  return{n,done,onTime,lateDone,overdue};
+}
+const overdueOf=(t,now)=>(Array.isArray(t.open)?t.open:[]).filter(o=>o&&typeof o==='object'&&(o.miss||(o.eta&&now>o.eta))).length;
+function score(t,now,from,to){
+  let onTime=0,late=0,done=0;
+  for(const[k,v]of Object.entries(t.hist&&typeof t.hist==='object'?t.hist:{})){
+    if(!v||k===t.shift)continue;
+    const d=String(v.d||'');if(d<from||d>to)continue;
+    onTime+=+v.onTime||0;late+=+v.late||0;done+=+v.done||0;
+  }
+  const d=String(t.date||''),cur=!!t.checkIn&&d>=from&&d<=to;
+  if(cur){onTime+=+t.onTime||0;late+=(+t.lateDone||0)+overdueOf(t,now);done+=+t.done||0}
+  const due=onTime+late;
+  return{onTime,late,done,due,pct:due?onTime/due:null,active:cur||done>0||due>0};
+}
+
+function stats(list){$('stats').innerHTML=list.map(([l,v,a])=>`<div class="stat${a?' hot':''}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}
+
+/* ---- team status + leaderboard (both pages) ---- */
+function srow(id,t,st,now){
+  const name=nm(id);let sub;
+  if(st==='work')sub='Since '+tm(t.checkIn)+' · '+dur(now-t.checkIn);
+  else if(st==='out')sub=tm(t.checkIn)+' – '+tm(t.checkOut)+' · '+dur(t.checkOut-t.checkIn);
+  else if(st==='stale')sub='Checked in '+dayName(t.checkIn)+', never checked out';
+  else if(st==='dayoff')sub='Off today';
+  else sub=t.checkIn?'Last in '+keyLabel(String(t.date||wday(t.checkIn))):'No check-ins yet';
+  const pill={work:'Working',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}[st];
+  return `<li class="k-${st}"><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}${youTag(id)}</span><span class="sub">${esc(sub)}</span></div><div class="end"><span class="pill">${pill}</span></div></li>`;
+}
+function renderLb(rows,now){
+  if(!$('lb'))return;
+  const to=wday(now),from=wday(now-LB[lbMode][1]*DAY);
+  $('lbr').textContent=LB[lbMode][0]+(lbMode==='day'?', '+keyLabel(to):', '+keyLabel(from)+' to '+keyLabel(to));
+  const L=rows.map(([id,t])=>({id,...score(t,now,from,to)})).filter(r=>r.active);
+  L.sort((a,b)=>(b.pct??-1)-(a.pct??-1)||b.onTime-a.onTime||b.done-a.done||nm(a.id).localeCompare(nm(b.id)));
+  $('lb').innerHTML=L.length?L.map((r,i)=>{
+    const p=r.pct==null?null:Math.round(r.pct*100);
+    const sub=(r.due?r.onTime+' of '+r.due+' on time':'Nothing due yet')+(r.done?' · '+r.done+' delivered':'');
+    return `<li class="${i===0&&p!=null?'first':''}${p!=null&&p<60?' low':''}"><span class="rk">${p==null?'–':i+1}</span><div><span class="nm">${esc(nm(r.id))}${youTag(r.id)}</span><span class="sub">${esc(sub)}</span></div><b class="pc">${p==null?'—':p+'%'}</b><div class="meter" aria-hidden="true"><i style="width:${p||0}%"></i></div></li>`;
+  }).join(''):`<li class="none">${lbMode==='day'?'No one has checked in yet today.':'No shifts in this period yet.'}</li>`;
+}
+function renderTeam(){
+  const now=Date.now(),today=wday(now);
+  if(!tSeen){stats(['Working now','Checked out','Day off','Not in','Delivered today','Past ETA'].map(l=>[l,'–']));return}
+  const ord={work:0,stale:1,out:2,dayoff:3,none:4};
+  const rows=[...tdocs].map(([id,t])=>[id,t,liveState(t,now,today)]).sort((a,b)=>ord[a[2]]-ord[b[2]]||nm(a[0]).localeCompare(nm(b[0])));
+  let work=0,out=0,off=0,none=0,del=0,late=0;
+  for(const[,t,st]of rows){
+    if(st==='work')work++;else if(st==='out')out++;else if(st==='dayoff')off++;else none++;
+    if(st==='work'||st==='out'){del+=+t.done||0;late+=overdueOf(t,now)}
+  }
+  stats([['Working now',work],['Checked out',out],['Day off',off],['Not in',none],['Delivered today',del],['Past ETA',late,late>0]]);
+  if($('rows'))$('rows').innerHTML=rows.length?rows.map(r=>srow(r[0],r[1],r[2],now)).join(''):`<li class="none">No one has checked in yet. Editors show up here after their first check-in.</li>`;
+  renderLb(rows,now);
+}
+
+/* ---- admin: every pipeline ---- */
+function li(i,now,lateOk,rel){
+  const late=lateOk&&i.st!=='d'&&i.eta&&now>i.eta;
+  let e;
+  if(i.st==='d')e=i.done?'Delivered '+tm(i.done):'Delivered';
+  else if(i.eta)e='ETA '+tm(i.eta)+(rel?(late?' · '+dur(now-i.eta)+' late':' · in '+dur(i.eta-now)):(late?' · past ETA':''));
+  else e='No ETA yet';
+  return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span></li>`;
+}
+function card(id,s,st,now,isLive){
+  s=s||{};
+  const items=Array.isArray(s.items)?s.items:[],n=items.length,done=items.filter(i=>i.st==='d').length;
+  const wrap=Math.max(0,...items.filter(i=>i.st!=='d').map(i=>i.eta||0));
+  const name=nm(id);let sub;
+  if(st==='work')sub='In '+tm(s.checkIn)+' · '+dur(now-s.checkIn)+' so far';
+  else if(st==='out')sub=tm(s.checkIn)+' – '+tm(s.checkOut)+' · '+dur(s.checkOut-s.checkIn);
+  else if(st==='stale')sub=isLive?'In since '+dayName(s.checkIn)+', '+tm(s.checkIn):'In '+tm(s.checkIn)+' · no check-out';
+  else if(st==='dayoff')sub='Off today';
+  else sub=isLive&&s.checkIn?'Last in '+keyLabel(String(s.date)):isLive?'No check-ins yet':'No check-in';
+  const pill=(isLive?{work:'Working',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}:{stale:'No check-out',out:'Worked',none:'Off'})[st];
+  const body=st==='none'||st==='dayoff'?'':`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${n?Math.round(done/n*100):0}%"></i></div>
+<p class="cnt">${n?done+' of '+n+' delivered':'No jobs listed'}${st==='work'&&wrap?(wrap<now?' · all ETAs passed':' · wraps around '+esc(tm(wrap))):''}</p>
+${n?`<ul class="items">${items.map(i=>li(i,now,isLive,st==='work')).join('')}</ul>`:''}
+${s.note?`<p class="note"><b>Note</b>${esc(s.note)}</p>`:''}`;
+  return `<article class="card k-${st}"><header><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></div><span class="pill">${pill}</span></header>${body}</article>`;
+}
+function renderOwn(){
+  if(!$('board')||!boot)return;
+  const now=Date.now(),today=wday(now);
+  if(viewDay!==today)return renderOwnHist();
+  $('tod').hidden=true;$('oh').textContent='Team today';$('osub').textContent='Live, '+keyLabel(today,true)+'. Every editor\'s status and full pipeline.';
+  if(!pSeen||!tSeen){$('board').innerHTML='<p class="empty">Loading the team…</p>';return}
+  const ord={work:0,stale:1,out:2,dayoff:3,none:4};
+  const ids=[...new Set([...mems.keys(),...tdocs.keys(),...pdocs.keys()])];
+  const rows=ids.map(id=>{const t=tdocs.get(id),s=pdocs.get(id)||t;return[id,s,liveState(t||s,now,today)]}).sort((a,b)=>ord[a[2]]-ord[b[2]]||nm(a[0]).localeCompare(nm(b[0])));
+  $('board').innerHTML=rows.length?rows.map(r=>card(r[0],r[1],r[2],now,true)).join(''):'<p class="empty">No editors yet. Send them the editor page link below and approve them when they sign up.</p>';
+}
+function renderOwnHist(){
+  $('tod').hidden=false;$('oh').textContent='Team on '+keyLabel(viewDay);$('osub').textContent='Every shift filed under '+keyLabel(viewDay,true)+'.';
+  if(!hist){$('board').innerHTML='<p class="empty">Loading that day…</p>';return}
+  const rows=hist.filter(([,s])=>s&&s.checkIn).sort((a,b)=>a[1].checkIn-b[1].checkIn);
+  $('board').innerHTML=rows.length?rows.map(([id,s])=>card(id,s,histState(s),Date.now(),false)).join(''):'<p class="empty">No one checked in that day.</p>';
+}
+async function loadHist(day){
+  hist=null;renderOwn();
+  const ids=[...new Set([...mems.keys(),...tdocs.keys(),...pdocs.keys()])];
+  const res=await Promise.all(ids.map(id=>db.collection('pipes/'+id+'/days').where('date','==',day).get().then(q=>q.docs.map(x=>[id,x.data()]),()=>[])));
+  if(viewDay===day){hist=res.flat();renderOwn()}
+}
+function renderHours(){
+  if(!$('hbody')||!boot)return;
+  const now=Date.now(),today=wday(now),f7=wday(now-6*DAY),f30=wday(now-29*DAY);
+  const rows=[...tdocs].map(([id,t])=>{
+    let a=0,b=0,c=0;const add=(d,ms)=>{if(d>today||d<f30)return;if(d===today)a+=ms;if(d>=f7)b+=ms;c+=ms};
+    for(const[k,v]of Object.entries(t.hist&&typeof t.hist==='object'?t.hist:{}))if(v&&k!==t.shift)add(String(v.d||''),+v.ms||0);
+    if(t.checkIn)add(String(t.date||''),t.checkOut?t.checkOut-t.checkIn:now-t.checkIn<OPEN?now-t.checkIn:0);
+    const off=(Array.isArray(t.offDays)?t.offDays:[]).filter(d=>d>=f30&&d<=today).length;
+    return{id,a,b,c,off};
+  }).sort((x,y)=>y.c-x.c||nm(x.id).localeCompare(nm(y.id)));
+  const f=ms=>ms?dur(ms):'–';
+  $('hbody').innerHTML=rows.length?rows.map(r=>`<tr><td>${esc(nm(r.id))}</td><td>${f(r.a)}</td><td>${f(r.b)}</td><td>${f(r.c)}</td><td>${r.off||'–'}</td></tr>`).join(''):'<tr><td colspan="5">No shifts yet.</td></tr>';
+}
+function renderEditors(){
+  if(!$('reqs')||!boot)return;
+  const person=d=>`<span><b>${esc(d.name||'No name')}</b><br><span class="sub">${esc(d.email||'')}</span></span>`;
+  const r=[...reqs].filter(([id])=>!mems.has(id)).sort((a,b)=>(+a[1].at||0)-(+b[1].at||0));
+  $('reqs').innerHTML=r.length?r.map(([id,d])=>`<li>${person(d)}<span class="acts"><button type="button" class="btn sm" data-ok="${esc(id)}">Approve</button><button type="button" class="rm" data-no="${esc(id)}">Decline</button></span></li>`).join(''):'<li class="none">No one waiting.</li>';
+  const m=[...mems].sort((a,b)=>String(a[1].name||'').localeCompare(String(b[1].name||'')));
+  $('mems').innerHTML=m.length?m.map(([id,d])=>`<li>${person(d)}<button type="button" class="rm" data-rm="${esc(id)}">Remove</button></li>`).join(''):'<li class="none">No editors approved yet.</li>';
+}
+
+/* ---- editor: your dashboard ---- */
+function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d').map(i=>i.eta||0));return !w?'':w<Date.now()?' · all your ETAs have passed':' · wrapping up around '+tm(w)}
+const isLate=(i,now)=>i.st!=='d'&&i.eta&&now>i.eta;
+function row(i,now){
+  const k=esc(i.id);
+  return `<li data-id="${k}" class="s-${esc(i.st)}${isLate(i,now)?' late':''}"><label class="vh" for="t-${k}">Job</label><input id="t-${k}" class="it" value="${esc(i.t)}" maxlength="120"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select><label class="eta-l" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${i.eta?hhmm(i.eta):''}"><button type="button" class="x" aria-label="Remove job">×</button></li>`;
+}
+function workView(now){
+  const it=mine.items||[];
+  return `<div><p class="big">Working · <span id="dur">${dur(now-mine.checkIn)}</span></p>
+<p class="sub">Checked in at ${esc(tm(mine.checkIn))}<span id="wrapl">${esc(wrapTxt())}</span></p></div>
+<h3>Today's pipeline</h3>
+<ul id="mylist" class="mylist">${it.length?it.map(i=>row(i,now)).join(''):`<li class="none">Nothing yet. Add what you're cutting today, with an ETA so it counts on the leaderboard.</li>`}</ul>
+<form id="add" class="add" autocomplete="off"><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn">Add job</button></form>
+<label for="note" class="lab">Handoff note</label>
+<textarea id="note" rows="3" maxlength="600" placeholder="Blockers, files to pick up, anything your admin should know">${esc(mine.note||'')}</textarea>
+<button type="button" id="cout" class="btn dark">Check out</button>`;
+}
+function offView(now){
+  if(now-mine.checkOut>=12*H)return inView('');
+  const it=mine.items||[];
+  return `<div><p class="big">Checked out</p><p class="sub">${esc(tm(mine.checkIn))} – ${esc(tm(mine.checkOut))} · ${dur(mine.checkOut-mine.checkIn)}</p></div>
+${it.length?`<ul class="items">${it.map(i=>li(i,0,false,false)).join('')}</ul>`:''}
+${mine.note?`<p class="note"><b>Note</b>${esc(mine.note)}</p>`:''}
+<button type="button" id="undo" class="btn">Undo check out</button>
+${inView('Next shift')}`;
+}
+const staleView=()=>`<div><p class="big">You're still checked in</p><p class="sub">Since ${esc(dayName(mine.checkIn))}, ${esc(tm(mine.checkIn))}. When did you finish?</p></div>
+<div class="fix"><label for="fixt" class="vh">Finished at</label><input type="time" id="fixt" value="18:00"><button type="button" id="fixb" class="btn">Set check-out</button></div>`;
+const offList=()=>myOff||(()=>{const t=tdocs.get(me);return t&&Array.isArray(t.offDays)?t.offDays.filter(x=>typeof x==='string'):[]})();
+function offBox(st){
+  const today=wday(Date.now()),list=offList().filter(d=>d>=today).sort(),offToday=list.includes(today);
+  const ahead=list.filter(d=>d>today);
+  return `<h3>Days off</h3>
+${st!=='work'?(offToday?`<p class="sub">You're marked off today. Teammates see "Day off".</p><button type="button" class="btn" data-unoff="${today}">Cancel today's day off</button>`:`<button type="button" id="offtoday" class="btn">I'm off today</button>`):''}
+<div class="fix"><label for="offd" class="vh">Day off date</label><input type="date" id="offd" min="${today}"><button type="button" id="offadd" class="btn">Add day off</button></div>
+${ahead.length?`<ul class="offs">${ahead.map(d=>`<li><span>${esc(keyLabel(d))}</span><button type="button" class="rm" data-unoff="${esc(d)}">Remove</button></li>`).join('')}</ul>`:''}`;
+}
+async function setOff(list){
+  const cut=wday(Date.now()-40*DAY);
+  myOff=[...new Set(list)].filter(d=>/^\d{4}-\d\d-\d\d$/.test(d)&&d>=cut).sort();
+  tdocs.set(me,Object.assign({},tdocs.get(me)||{},{offDays:myOff,name:myName}));
+  renderMe();renderTeam();
+  if(mine)return save();
+  try{await db.doc('team/'+me).set(Object.assign({},tdocs.get(me)))}catch(e){fail(e)}
+}
+function inView(lead){
+  const left=mine?(mine.items||[]).filter(i=>i.st!=='d'):[];
+  const last=mine&&mine.checkIn&&mine.checkOut?`<p class="sub">Last shift ${esc(keyLabel(String(mine.date)))} · ${dur(mine.checkOut-mine.checkIn)}</p>`:'';
+  const offToday=offList().includes(wday(Date.now()));
+  return `${lead?`<p class="or">${lead}</p>`:offToday?`<div><p class="big">Day off</p><p class="sub">Enjoy it. You can still check in if plans change.</p></div>`:`<div><p class="big">Not checked in</p>${last}</div>`}
+${left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${plural(left.length,'unfinished job')}</label>`:''}
+<button type="button" id="cin" class="btn pri">Check in</button>
+<p class="hint">Starts a fresh shift. Add your jobs and their ETAs right after.</p>`;
+}
+function renderMe(){
+  if(!ME)return;
+  const b=$('mebody'),now=Date.now();
+  lastMe=null;
+  if(readOnly){b.innerHTML=`<p class="big">No access</p><p>Your account can't save check-ins anymore. Ask your admin to approve you again.</p>`;return}
+  if(!mSeen){b.innerHTML='<p class="big">Loading your day…</p>';return}
+  const st=lastMe=myState(now);
+  b.innerHTML=(st==='work'?workView(now):st==='off'?offView(now):st==='stale'?staleView()+inView('Or start a new shift'):inView(''))+(st==='stale'?'':offBox(st));
+}
+function tickMe(){
+  if(!mine||myState(Date.now())!=='work')return;
+  const now=Date.now(),d=$('dur'),w=$('wrapl');
+  if(d)d.textContent=dur(now-mine.checkIn);
+  if(w)w.textContent=wrapTxt();
+  for(const r of document.querySelectorAll('#mylist li[data-id]')){const i=(mine.items||[]).find(x=>x.id===r.dataset.id);r.classList.toggle('late',!!(i&&isLate(i,now)))}
+}
+
+/* ---- saving: private shift first, then the public status that holds no job names ---- */
+function pubOf(s){
+  const now=Date.now(),c=calc(s.items||[],now);
+  const prev=tdocs.get(me),h=Object.assign({},prev&&prev.hist&&typeof prev.hist==='object'?prev.hist:{}),cut=wday(now-40*DAY);
+  for(const k of Object.keys(h))if(!h[k]||!h[k].d||h[k].d<cut)delete h[k];
+  h[s.id]={d:s.date,n:c.n,done:c.done,onTime:c.onTime,late:c.lateDone+c.overdue,ms:s.checkIn&&s.checkOut?s.checkOut-s.checkIn:0};
+  return{name:myName,shift:s.id,date:s.date,checkIn:s.checkIn||null,checkOut:s.checkOut||null,n:c.n,done:c.done,onTime:c.onTime,lateDone:c.lateDone,
+    open:(s.items||[]).filter(i=>i.st!=='d').map(i=>({eta:i.eta||0,miss:i.miss?1:0})),hist:h,offDays:offList().filter(d=>d>=cut)};
+}
+function fail(e){
+  const c=e&&e.code;
+  if(c==='permission-denied'){readOnly=true;renderMe()}
+  else if(c==='resource-exhausted')say('mymsg',"Today's free database allowance is used up. Saving starts working again tomorrow.");
+  else say('mymsg',"Couldn't save your last change. Check your connection and try again.");
+}
+function save(){
+  if(!mine||!db||!me)return;
+  const now=Date.now();
+  for(const i of mine.items||[])if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
+  pend=clone(mine);if(!busy)flush();
+}
+async function flush(){
+  busy=true;
+  while(pend){
+    const s=pend;pend=null;
+    try{
+      await db.doc('pipes/'+me).set(s);
+      await db.doc('pipes/'+me+'/days/'+s.id).set(s);
+      await db.doc('team/'+me).set(pubOf(s));
+      say('mymsg','');
+    }catch(e){fail(e)}
+  }
+  busy=false;
+}
+async function checkIn(btn){
+  btn.disabled=true;btn.textContent='Checking in…';
+  try{
+    const[ps,ts]=await Promise.all([db.doc('pipes/'+me).get(),db.doc('team/'+me).get()]);
+    if(ts.exists)tdocs.set(me,ts.data());
+    const cur=ps.exists?clone(ps.data()):null,now=Date.now(),today=wday(now);
+    if(cur&&cur.checkIn&&!cur.checkOut&&now-cur.checkIn<OPEN){mine=cur;renderMe();return}
+    const carry=$('carry')&&$('carry').checked&&cur?(cur.items||[]).filter(i=>i.st!=='d').map(i=>({id:i.id,t:i.t,st:i.st,eta:null})):[];
+    mine={id:today+'_'+now,date:today,checkIn:now,checkOut:null,items:carry,note:''};
+    if(offList().includes(today))myOff=offList().filter(d=>d!==today);
+    save();renderMe();
+    if(!carry.length&&$('nt'))$('nt').focus();
+  }catch(e){fail(e);if(btn.isConnected){btn.disabled=false;btn.textContent='Check in'}}
+}
+
+if(ME){
+  ME.addEventListener('click',e=>{
+    const t=e.target.closest('button');if(!t||!db)return;
+    if(t.id==='offtoday')return setOff([...offList(),wday(Date.now())]);
+    if(t.id==='offadd'){const v=$('offd').value;if(!v||v<wday(Date.now())){$('offd').focus();return}return setOff([...offList(),v])}
+    if(t.dataset.unoff)return setOff(offList().filter(d=>d!==t.dataset.unoff));
+    if(t.id==='cin')return checkIn(t);
+    if(!mine)return;
+    if(t.id==='cout'){mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();save();renderMe();return}
+    if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
+    if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;save();renderMe();return}
+    if(t.classList.contains('x')){const id=t.closest('li').dataset.id;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
+  });
+  ME.addEventListener('submit',e=>{
+    e.preventDefault();if(!mine)return;
+    const t=$('nt').value.trim();if(!t){$('nt').focus();return}
+    (mine.items=mine.items||[]).push({id:newId(),t,st:'q',eta:fromHHMM($('ne').value,mine.checkIn)});
+    save();renderMe();$('nt').focus();
+  });
+  ME.addEventListener('change',e=>{
+    const el=e.target;if(!mine)return;
+    if(el.id==='note'){mine.note=el.value.trim();save();return}
+    const r=el.closest('li[data-id]');if(!r)return;
+    const i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i)return;
+    const now=Date.now();
+    if(el.classList.contains('it')){const v=el.value.trim();if(!v){el.value=i.t;return}i.t=v}
+    else if(el.classList.contains('ist')){
+      i.st=el.value;
+      if(i.st==='d'){i.done=now;if(i.eta&&now>i.eta)i.miss=1}else delete i.done;
+      r.className='s-'+i.st;
+    }
+    else if(el.classList.contains('ie')){if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;i.eta=fromHHMM(el.value,mine.checkIn)}
+    else return;
+    save();tickMe();
+  });
+}
+
+/* ---- board controls ---- */
+for(const b of document.querySelectorAll('#seg button'))b.addEventListener('click',()=>{lbMode=b.dataset.m;for(const x of document.querySelectorAll('#seg button'))x.setAttribute('aria-pressed',x===b);renderTeam()});
+if(dayIn){
+  dayIn.addEventListener('change',()=>{
+    const t=wday(Date.now());let v=dayIn.value||t;if(v>t)v=t;dayIn.value=viewDay=v;
+    if(v===t)renderOwn();else if(db)loadHist(v);
+  });
+  $('tod').addEventListener('click',()=>{dayIn.value=viewDay=wday(Date.now());renderOwn()});
+}
+// admin actions: approve, decline, remove (two clicks for the last two)
+document.addEventListener('click',async e=>{
+  if(!isOwner||!fs)return;
+  const b=e.target.closest('[data-ok],[data-no],[data-rm]');if(!b)return;
+  if(b.dataset.ok){
+    const id=b.dataset.ok,d=reqs.get(id)||{};b.disabled=true;
+    try{await setDoc(doc(fs,'members',id),{email:String(d.email||''),name:String(d.name||''),at:Date.now()});await deleteDoc(doc(fs,'requests',id))}catch(err){b.disabled=false;b.textContent="Couldn't approve"}
+    return;
+  }
+  if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Click again';return}
+  b.disabled=true;
+  try{
+    if(b.dataset.no)await deleteDoc(doc(fs,'requests',b.dataset.no));
+    else{const id=b.dataset.rm;await deleteDoc(doc(fs,'members',id));await deleteDoc(doc(fs,'team',id));await deleteDoc(doc(fs,'pipes',id))}
+  }catch(err){b.textContent="Couldn't do that"}
+});
+if($('ecopy')){
+  const link=new URL('../',location.href).href;
+  $('elink').textContent=link;
+  $('ecopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(link);$('ecopy').textContent='Copied'}catch(e){$('ecopy').textContent='Copy failed'}});
+}
+
+setInterval(()=>{
+  const now=Date.now(),old=dayIn?dayIn.max:'',t=setToday();
+  if(dayIn&&old!==t&&viewDay===old){viewDay=t;dayIn.value=t}
+  renderTeam();renderHours();if(viewDay===t)renderOwn();
+  if(boot&&mine&&myState(now)!==lastMe&&!focusedIn())renderMe();else tickMe();
+},30000);
+
+/* ---- sign-in ---- */
+function gate(state,msg){
+  document.body.classList.add('gated');
+  $('gt').textContent={loading:'Loading…',auth:authMode==='up'?(ADMIN?'Create the admin account':'Create your account'):(ADMIN?'Admin sign in':'Sign in'),wait:'Waiting for approval',denied:ADMIN?'Admins only':'No access',setup:'Almost ready'}[state];
+  $('gm').textContent=msg||'';
+  $('authui').hidden=state!=='auth';
+  $('waitui').hidden=!(state==='wait'||state==='denied');
+  $('vfy').hidden=!(state==='denied'&&ADMIN&&auth&&auth.currentUser&&!auth.currentUser.emailVerified);
+}
+function authMsg(){return ADMIN?'Sign in with the admin account to see every editor\'s pipeline.':'Sign in or create an account to check in.'}
+function setAuthMode(m){
+  authMode=m;const up=m==='up';
+  $('an').hidden=$('anl').hidden=!up;
+  $('ap').autocomplete=up?'new-password':'current-password';
+  $('asub').textContent=up?'Create account':'Sign in';
+  $('amode').textContent=up?'Have an account? Sign in':(ADMIN?'First time? Create the admin account':'New here? Create an account');
+  $('aerr').hidden=true;
+  gate('auth',authMsg());
+}
+function authErr(e){
+  const c=(e&&e.code)||'';
+  const m={'auth/invalid-credential':'Wrong email or password.','auth/wrong-password':'Wrong email or password.','auth/user-not-found':'No account with that email. Create one instead.','auth/email-already-in-use':'That email already has an account. Sign in instead.','auth/weak-password':'Use a password of at least 6 characters.','auth/invalid-email':'That email address doesn\'t look right.','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/popup-closed-by-user':'Sign-in window was closed before finishing.','auth/unauthorized-domain':'This web address isn\'t allowed to sign in yet. Add it under Firebase Authentication → Settings → Authorized domains.'}[c];
+  $('aerr').textContent=m||('Couldn\'t sign in ('+(c||'unknown error')+').');$('aerr').hidden=false;
+}
+
+async function enterEditor(u){
+  const email=(u.email||'').toLowerCase();
+  myName=pendingName||u.displayName||email.split('@')[0];
+  let mem;
+  try{mem=await getDoc(doc(fs,'members',u.uid))}catch(e){return gate('denied','Couldn\'t check your access ('+(e.code||'error')+'). Try again in a minute.')}
+  if(mem.exists()){const d=mem.data();if(d&&d.name&&!pendingName&&!u.displayName)myName=String(d.name);return start(u)}
+  try{await setDoc(doc(fs,'requests',u.uid),{email,name:myName,at:Date.now()})}catch(e){}
+  gate('wait',`You're signed in as ${email}. Your admin needs to approve your account before you can check in. This page opens your dashboard as soon as they do.`);
+  const un=onSnapshot(doc(fs,'members',u.uid),s=>{if(s.exists()){un();start(u)}},()=>{});
+}
+async function enterAdmin(u){
+  // a just-verified email only reaches the access rules after the sign-in token refreshes
+  if(!u.emailVerified){try{await u.reload();if(auth.currentUser&&auth.currentUser.emailVerified)await auth.currentUser.getIdToken(true)}catch(e){}}
+  try{await getDoc(doc(fs,'meta','admin'))}
+  catch(e){
+    if(e&&e.code!=='permission-denied')return gate('denied',"Couldn't check your access ("+(e.code||'error')+'). Check your connection and reload.');
+    const v=auth.currentUser&&auth.currentUser.emailVerified;
+    return gate('denied',`${u.email||'This account'} isn't the admin account for this dashboard.`+(v?'':' If it should be, verify the email address first: send the email below, click its link, then reload.'));
+  }
+  isOwner=true;myName=u.displayName||(u.email||'').split('@')[0];start(u);
+}
+function start(u){
+  if(boot)return;
+  me=u.uid;names[me]=myName;db=DB;boot=true;
+  document.body.classList.remove('gated');$('out').hidden=false;
+  if($('who'))$('who').textContent='Signed in as '+myName;
+  if($('priv'))$('priv').textContent="Only you and your admin can see your jobs. Teammates see whether you're working and your on-time score.";
+  renderMe();renderTeam();renderOwn();renderHours();renderEditors();
+  const lt=setTimeout(()=>{if(!tReady)say('bmsg',tSeen?'Showing saved data. The board may be out of date.':"Can't reach the board yet. Still trying…")},10000);
+  db.collection('team').onSnapshot(q=>{
+    tSeen=true;tdocs=new Map(q.docs.map(d=>[d.id,d.data()]));
+    for(const[id,t]of tdocs)if(id!==me&&typeof t.name==='string'&&t.name)names[id]=t.name;
+    if(!busy&&!pend)myOff=null;
+    if(!q.metadata.fromCache&&!tReady){tReady=true;clearTimeout(lt);say('bmsg','')}
+    renderTeam();renderOwn();renderHours();
+  },e=>{clearTimeout(lt);say('bmsg',e&&e.code==='permission-denied'?'Your access to the board was removed. Ask your admin.':'Live updates stopped. Reload the page to reconnect.')});
+  if(!ADMIN)db.doc('pipes/'+me).onSnapshot(s=>{
+    const first=!mSeen;mSeen=true;
+    if(busy||pend||focusedIn()){if(first)renderMe();return}
+    const d=s.exists?s.data():null,nx=d?JSON.stringify(d):'null';
+    if(first||nx!==JSON.stringify(mine)){mine=d?clone(d):null;renderMe()}
+  },e=>{if(e&&e.code==='permission-denied')readOnly=true;mSeen=true;renderMe()});
+  if(ADMIN){
+    db.collection('pipes').onSnapshot(q=>{pSeen=true;pdocs=new Map(q.docs.map(d=>[d.id,d.data()]));renderOwn()},()=>{pSeen=true;renderOwn()});
+    onSnapshot(collection(fs,'members'),q=>{
+      mems=new Map(q.docs.map(d=>[d.id,d.data()]));
+      for(const[id,d]of mems)if(!names[id]&&d&&d.name)names[id]=String(d.name);
+      renderEditors();renderTeam();renderOwn();renderHours();
+    },()=>{});
+    onSnapshot(collection(fs,'requests'),q=>{reqs=new Map(q.docs.map(d=>[d.id,d.data()]));renderEditors()},()=>{});
+  }
+}
+
+/* Firestore, shaped like the small store API the page logic was written against */
+const wrapDoc=s=>({id:s.id,exists:s.exists(),data:()=>s.data(),metadata:s.metadata});
+const wrapQ=q=>({docs:q.docs.map(wrapDoc),size:q.size,empty:q.empty,metadata:q.metadata});
+const DB={
+  doc:p=>{const r=doc(fs,p);return{get:async()=>wrapDoc(await getDoc(r)),set:d=>setDoc(r,d),delete:()=>deleteDoc(r),onSnapshot:(n,e)=>onSnapshot(r,s=>n(wrapDoc(s)),e)}},
+  collection:p=>{const c=collection(fs,p);return{onSnapshot:(n,e)=>onSnapshot(c,q=>n(wrapQ(q)),e),where:(f,o,v)=>({get:async()=>wrapQ(await getDocs(query(c,where(f,o,v))))})}}
+};
+
+renderTeam();
+gate('loading');
+if(String(firebaseConfig.apiKey||'').startsWith('PASTE')){
+  gate('setup','This page isn\'t connected to its Firebase project yet. Add the project\'s settings to config.js.');
+}else{
+  const app=initializeApp(firebaseConfig);
+  auth=getAuth(app);
+  fs=initializeFirestore(app,{ignoreUndefinedProperties:true});
+  const google=new GoogleAuthProvider();
+  $('gg').addEventListener('click',()=>{
+    $('aerr').hidden=true;
+    signInWithPopup(auth,google).catch(e=>{
+      if(e&&(e.code==='auth/popup-blocked'||e.code==='auth/operation-not-supported-in-this-environment'))signInWithRedirect(auth,google);else authErr(e);
+    });
+  });
+  $('af').addEventListener('submit',async e=>{
+    e.preventDefault();$('aerr').hidden=true;
+    const email=$('ae').value.trim(),pw=$('ap').value,name=$('an').value.trim();
+    if(!email){$('ae').focus();return}
+    if(pw.length<6){authErr({code:'auth/weak-password'});$('ap').focus();return}
+    if(authMode==='up'&&!name){$('aerr').textContent='Add your name so your admin knows who you are.';$('aerr').hidden=false;$('an').focus();return}
+    $('asub').disabled=true;
+    try{
+      if(authMode==='up'){
+        pendingName=name;
+        const cred=await createUserWithEmailAndPassword(auth,email,pw);
+        await updateProfile(cred.user,{displayName:name});
+        if(ADMIN)await sendEmailVerification(cred.user);
+      }else await signInWithEmailAndPassword(auth,email,pw);
+    }catch(err){pendingName='';authErr(err)}
+    $('asub').disabled=false;
+  });
+  $('amode').addEventListener('click',()=>setAuthMode(authMode==='up'?'in':'up'));
+  $('areset').addEventListener('click',async()=>{
+    const email=$('ae').value.trim();
+    if(!email){$('aerr').textContent='Type your email above first.';$('aerr').hidden=false;$('ae').focus();return}
+    try{await sendPasswordResetEmail(auth,email)}catch(e){}
+    $('aerr').textContent='If that email has an account, a reset link is on its way.';$('aerr').hidden=false;
+  });
+  $('vfy').addEventListener('click',async()=>{try{await sendEmailVerification(auth.currentUser);$('gm').textContent='Verification email sent. Click the link in it, then reload this page.'}catch(e){$('gm').textContent='Couldn\'t send it. Try again in a minute.'}});
+  const bye=()=>signOut(auth).then(()=>location.reload());
+  $('out').addEventListener('click',bye);$('gout').addEventListener('click',bye);
+  onAuthStateChanged(auth,u=>{
+    if(!u){if(!boot)setAuthMode(authMode);else location.reload();return}
+    if(boot)return;
+    gate('loading','Checking your access…');
+    ADMIN?enterAdmin(u):enterEditor(u);
+  });
+}

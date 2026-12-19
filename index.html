@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Editor check-in</title>
+<meta name="description" content="Unchained editor check-in. Check in, track your jobs and ETAs, check out.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="editor" class="gated">
+<header class="top">
+  <div>
+    <div class="bar0">
+      <p class="word">unchained<span class="role" id="wrole"></span></p>
+      <button type="button" id="out" class="lnk" hidden>Sign out</button>
+    </div>
+    <div class="hd">
+      <h1>Editor <em>check-in</em></h1>
+      <p id="today"></p>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+</header>
+
+<section class="gate" aria-labelledby="gt">
+  <div class="gbox">
+    <h2 id="gt">Loading…</h2>
+    <p class="sub" id="gm"></p>
+    <div id="authui" hidden>
+      <button type="button" id="gg" class="btn pri">Continue with Google</button>
+      <p class="or2">or use your email</p>
+      <form id="af" class="af" novalidate>
+        <label for="an" id="anl" hidden>Your name</label>
+        <input id="an" autocomplete="name" hidden>
+        <label for="ae">Email</label>
+        <input id="ae" type="email" autocomplete="email">
+        <label for="ap">Password</label>
+        <input id="ap" type="password" autocomplete="current-password" minlength="6">
+        <button class="btn dark" id="asub">Sign in</button>
+      </form>
+      <p class="err" id="aerr" role="alert" hidden></p>
+      <p class="sub"><button type="button" id="amode" class="lnk">New here? Create an account</button> · <button type="button" id="areset" class="lnk">Forgot password?</button></p>
+    </div>
+    <div id="waitui" hidden>
+      <button type="button" id="vfy" class="btn" hidden>Send verification email</button>
+      <button type="button" id="gout" class="btn">Sign out</button>
+    </div>
+  </div>
+</section>
+
+<main>
+  <section class="me" id="me" aria-labelledby="meh">
+    <div>
+      <h2 id="meh">Your dashboard</h2>
+      <p class="who" id="who"></p>
+    </div>
+    <p class="priv" id="priv"></p>
+    <p class="msg" id="mymsg" role="status" hidden></p>
+    <div id="mebody"><p class="big">Loading your day…</p></div>
+  </section>
+  <div class="right">
+    <p class="msg" id="bmsg" role="status" hidden></p>
+    <div class="duo">
+      <section class="blk" aria-labelledby="sh">
+        <div class="th"><h2 id="sh">Who's working</h2></div>
+        <ul class="rows" id="rows"><li class="none">Loading…</li></ul>
+      </section>
+      <section class="blk" aria-labelledby="lh">
+        <div class="th">
+          <h2 id="lh">Leaderboard</h2>
+          <div class="seg" id="seg" role="group" aria-label="Leaderboard period">
+            <button type="button" data-m="day" aria-pressed="true">Daily</button>
+            <button type="button" data-m="week" aria-pressed="false">Weekly</button>
+            <button type="button" data-m="month" aria-pressed="false">Monthly</button>
+          </div>
+        </div>
+        <p class="sub" id="lbr"></p>
+        <ol class="lb" id="lb"><li class="none">Loading…</li></ol>
+        <p class="foot">Ranked by jobs delivered by their ETA. A job counts as late once its ETA passes, even if the ETA is pushed back later. Jobs with no ETA don't count.</p>
+      </section>
+    </div>
+    <p class="foot">Each shift is filed under the Nepal date it started and stays open until you check out, so late nights count as one shift. Clock times show in your own time zone.</p>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
