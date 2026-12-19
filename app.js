@@ -55,10 +55,17 @@ const initial=n=>esc((n.trim()[0]||'?').toUpperCase());
 const youTag=id=>id===me&&!ADMIN?' <small>(you)</small>':'';
 const focusedIn=()=>{const a=document.activeElement;return !!ME&&!!a&&ME.contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)};
 
+const brkList=s=>Array.isArray(s&&s.breaks)?s.breaks.filter(b=>b&&b.s):[];
+const openBrk=s=>{const l=brkList(s),b=l[l.length-1];return b&&!b.e?b:null};
+const brkMs=(s,now)=>brkList(s).reduce((t,b)=>t+Math.max(0,(b.e||s.checkOut||now)-b.s),0);
+const worked=(s,now)=>s&&s.checkIn?Math.max(0,(s.checkOut||now)-s.checkIn-brkMs(s,now)):0;
+// the same from a public team doc, which only carries break totals
+const liveWorked=(t,now)=>t&&t.checkIn?Math.max(0,(t.checkOut||now)-t.checkIn-(+t.bms||0)-(t.brk&&!t.checkOut?now-t.brk:0)):0;
+const onBreak=s=>!!s&&!s.checkOut&&!!(s.brk||openBrk(s));
 function liveState(s,now,today){
   const off=!!s&&Array.isArray(s.offDays)&&s.offDays.includes(today);
   if(!s||!s.checkIn)return off?'dayoff':'none';
-  if(!s.checkOut)return now-s.checkIn<OPEN?'work':'stale';
+  if(!s.checkOut)return now-s.checkIn<OPEN?(onBreak(s)?'break':'work'):'stale';
   return s.date===today||now-s.checkOut<12*H?'out':off?'dayoff':'none';
 }
 const histState=s=>!s||!s.checkIn?'none':s.checkOut?'out':'stale';
@@ -97,12 +104,13 @@ function stats(list){if(!$('stats'))return;$('stats').innerHTML=list.map(([l,v,a
 /* ---- team status + leaderboard (both pages) ---- */
 function srow(id,t,st,now){
   const name=nm(id);let sub;
-  if(st==='work')sub='Since '+tm(t.checkIn)+' · '+dur(now-t.checkIn);
-  else if(st==='out')sub=tm(t.checkIn)+' – '+tm(t.checkOut)+' · '+dur(t.checkOut-t.checkIn);
+  if(st==='work')sub='Since '+tm(t.checkIn)+' · '+dur(liveWorked(t,now))+' worked';
+  else if(st==='break')sub='On break since '+tm(t.brk)+' · '+dur(now-t.brk);
+  else if(st==='out')sub=tm(t.checkIn)+' – '+tm(t.checkOut)+' · '+dur(liveWorked(t,now))+' worked';
   else if(st==='stale')sub='Checked in '+dayName(t.checkIn)+', never checked out';
   else if(st==='dayoff')sub='Off today';
   else sub=t.checkIn?'Last in '+keyLabel(String(t.date||wday(t.checkIn))):'No check-ins yet';
-  const pill={work:'Working',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}[st];
+  const pill={work:'Working',break:'On break',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}[st];
   return `<li class="k-${st}"><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}${youTag(id)}</span><span class="sub">${esc(sub)}</span></div><div class="end"><span class="pill">${pill}</span></div></li>`;
 }
 function renderLb(rows,now){
@@ -119,15 +127,15 @@ function renderLb(rows,now){
 }
 function renderTeam(){
   const now=Date.now(),today=wday(now);
-  if(!tSeen){stats(['Working now','Checked out','Day off','Not in','Delivered today','Past ETA'].map(l=>[l,'–']));return}
-  const ord={work:0,stale:1,out:2,dayoff:3,none:4};
+  if(!tSeen){stats(['Working now','On break','Checked out','Day off','Not in','Delivered today','Past ETA'].map(l=>[l,'–']));return}
+  const ord={work:0,break:1,stale:2,out:3,dayoff:4,none:5};
   const rows=[...tdocs].map(([id,t])=>[id,t,liveState(t,now,today)]).sort((a,b)=>ord[a[2]]-ord[b[2]]||nm(a[0]).localeCompare(nm(b[0])));
-  let work=0,out=0,off=0,none=0,del=0,late=0;
+  let work=0,brk=0,out=0,off=0,none=0,del=0,late=0;
   for(const[,t,st]of rows){
-    if(st==='work')work++;else if(st==='out')out++;else if(st==='dayoff')off++;else none++;
-    if(st==='work'||st==='out'){del+=+t.done||0;late+=overdueOf(t,now)}
+    if(st==='work')work++;else if(st==='break')brk++;else if(st==='out')out++;else if(st==='dayoff')off++;else none++;
+    if(st==='work'||st==='break'||st==='out'){del+=+t.done||0;late+=overdueOf(t,now)}
   }
-  stats([['Working now',work],['Checked out',out],['Day off',off],['Not in',none],['Delivered today',del],['Past ETA',late,late>0]]);
+  stats([['Working now',work],['On break',brk],['Checked out',out],['Day off',off],['Not in',none],['Delivered today',del],['Past ETA',late,late>0]]);
   if($('rows'))$('rows').innerHTML=rows.length?rows.map(r=>srow(r[0],r[1],r[2],now)).join(''):`<li class="none">No one has checked in yet. Editors show up here after their first check-in.</li>`;
   renderLb(rows,now);
 }
@@ -148,15 +156,18 @@ function card(id,s,st,now,isLive){
   const moved=items.filter(i=>Array.isArray(i.delays)&&i.delays.length).length;
   const wrap=Math.max(0,...items.filter(i=>i.st!=='d').map(i=>i.eta||0));
   const name=nm(id);let sub;
-  if(st==='work')sub='In '+tm(s.checkIn)+' · '+dur(now-s.checkIn)+' so far';
-  else if(st==='out')sub=tm(s.checkIn)+' – '+tm(s.checkOut)+' · '+dur(s.checkOut-s.checkIn);
+  const bl=brkList(s),ob=openBrk(s)||(s.brk&&!s.checkOut?{s:s.brk}:null);
+  if(st==='work')sub='In '+tm(s.checkIn)+' · '+dur(worked(s,now))+' worked so far';
+  else if(st==='break')sub='On break since '+tm(ob.s)+' · '+dur(now-ob.s);
+  else if(st==='out')sub=tm(s.checkIn)+' – '+tm(s.checkOut)+' · '+dur(worked(s,now))+' worked';
   else if(st==='stale')sub=isLive?'In since '+dayName(s.checkIn)+', '+tm(s.checkIn):'In '+tm(s.checkIn)+' · no check-out';
   else if(st==='dayoff')sub='Off today';
   else sub=isLive&&s.checkIn?'Last in '+keyLabel(String(s.date)):isLive?'No check-ins yet':'No check-in';
-  const pill=(isLive?{work:'Working',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}:{stale:'No check-out',out:'Worked',none:'Off'})[st];
+  const pill=(isLive?{work:'Working',break:'On break',stale:"Didn't check out",out:'Checked out',dayoff:'Day off',none:'Not in'}:{stale:'No check-out',out:'Worked',none:'Off'})[st];
   const body=st==='none'||st==='dayoff'?'':`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${n?Math.round(done/n*100):0}%"></i></div>
-<p class="cnt">${n?done+' of '+n+' delivered':'No jobs listed'}${moved?' · '+plural(moved,'job')+' pushed back':''}${st==='work'&&wrap?(wrap<now?' · all ETAs passed':' · wraps around '+esc(tm(wrap))):''}</p>
-${n?`<ul class="items">${items.map(i=>li(i,now,isLive,st==='work')).join('')}</ul>`:''}
+<p class="cnt">${n?done+' of '+n+' delivered':'No jobs listed'}${moved?' · '+plural(moved,'job')+' pushed back':''}${(st==='work'||st==='break')&&wrap?(wrap<now?' · all ETAs passed':' · wraps around '+esc(tm(wrap))):''}</p>
+${n?`<ul class="items">${items.map(i=>li(i,now,isLive,st==='work'||st==='break')).join('')}</ul>`:''}
+${bl.length?`<p class="brks"><b>Breaks</b>${esc(bl.map(b=>tm(b.s)+'–'+(b.e?tm(b.e):s.checkOut?tm(s.checkOut):'now')).join(', '))} · ${dur(brkMs(s,now))} total</p>`:''}
 ${s.note?`<p class="note"><b>Note</b>${esc(s.note)}</p>`:''}`;
   return `<article class="card k-${st}"><header><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></div><span class="pill">${pill}</span></header>${body}</article>`;
 }
@@ -166,7 +177,7 @@ function renderOwn(){
   if(viewDay!==today)return renderOwnHist();
   $('tod').hidden=true;$('oh').textContent='Team today';$('osub').textContent='Live, '+keyLabel(today,true)+'. Every editor\'s status and full pipeline.';
   if(!pSeen||!tSeen){$('board').innerHTML='<p class="empty">Loading the team…</p>';return}
-  const ord={work:0,stale:1,out:2,dayoff:3,none:4};
+  const ord={work:0,break:1,stale:2,out:3,dayoff:4,none:5};
   const ids=[...new Set([...mems.keys(),...tdocs.keys(),...pdocs.keys()])];
   const rows=ids.map(id=>{const t=tdocs.get(id),s=pdocs.get(id)||t;return[id,s,liveState(t||s,now,today)]}).sort((a,b)=>ord[a[2]]-ord[b[2]]||nm(a[0]).localeCompare(nm(b[0])));
   $('board').innerHTML=rows.length?rows.map(r=>card(r[0],r[1],r[2],now,true)).join(''):'<p class="empty">No editors yet. Send them the editor page link below and approve them when they sign up.</p>';
@@ -189,7 +200,7 @@ function renderHours(){
   const rows=[...tdocs].map(([id,t])=>{
     let a=0,b=0,c=0;const add=(d,ms)=>{if(d>today||d<f30)return;if(d===today)a+=ms;if(d>=f7)b+=ms;c+=ms};
     for(const[k,v]of Object.entries(t.hist&&typeof t.hist==='object'?t.hist:{}))if(v&&k!==t.shift)add(String(v.d||''),+v.ms||0);
-    if(t.checkIn)add(String(t.date||''),t.checkOut?t.checkOut-t.checkIn:now-t.checkIn<OPEN?now-t.checkIn:0);
+    if(t.checkIn)add(String(t.date||''),t.checkOut||now-t.checkIn<OPEN?liveWorked(t,now):0);
     const off=(Array.isArray(t.offDays)?t.offDays:[]).filter(d=>d>=f30&&d<=today).length;
     return{id,a,b,c,off};
   }).sort((x,y)=>y.c-x.c||nm(x.id).localeCompare(nm(y.id)));
@@ -257,10 +268,13 @@ function workView(now){
     return `<section class="col c-${s}" data-col="${s}" aria-label="${l}"><header><span class="cd" aria-hidden="true"></span><h3>${l}</h3><span class="count">${xs.length}</span></header>
 <ul class="cl">${xs.length?xs.map(i=>jobCard(i,now)).join(''):`<li class="drop">${s==='q'&&!n?'Add your first job above':'Drop a job here'}</li>`}</ul></section>`;
   }).join('');
-  return `<section class="shift k-work">
-<div class="sl"><span class="live"><i></i>Working</span><p class="clock" id="dur">${dur(now-mine.checkIn)}</p><p class="sub">Since ${esc(tm(mine.checkIn))}<span id="wrapl">${esc(wrapTxt())}</span></p></div>
+  const ob=openBrk(mine),bt=brkMs(mine,now);
+  const top=ob?`<div class="sl"><span class="live"><i></i>On break</span><p class="clock" id="bdur">${dur(now-ob.s)}</p><p class="sub">Since ${esc(tm(ob.s))} · <span id="dur">${dur(worked(mine,now))}</span> worked so far</p></div>`
+    :`<div class="sl"><span class="live"><i></i>Working</span><p class="clock" id="dur">${dur(worked(mine,now))}</p><p class="sub">Since ${esc(tm(mine.checkIn))}${bt?' · '+dur(bt)+' on break':''}<span id="wrapl">${esc(wrapTxt())}</span></p></div>`;
+  return `<section class="shift k-${ob?'break':'work'}">
+${top}
 <div class="sp">${n?`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${Math.round(done/n*100)}%"></i></div><p class="cnt">${done} of ${n} delivered</p>`:'<p class="cnt">No jobs yet. Add them below with an ETA so they count.</p>'}</div>
-<div class="sa"><button type="button" id="cout" class="btn">Check out</button></div>
+<div class="sa">${ob?'<button type="button" id="back" class="btn pri">I\'m back</button>':'<button type="button" id="brk" class="btn">Take a break</button>'}<button type="button" id="cout" class="btn">Check out</button></div>
 </section>
 <form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
 <div id="mylist" class="kb">${cols}</div>`;
@@ -268,7 +282,7 @@ function workView(now){
 function offView(now){
   if(now-mine.checkOut>=12*H)return inView('');
   const it=mine.items||[],n=it.length,done=it.filter(i=>i.st==='d').length;
-  return `<section class="shift k-out"><div class="sl"><span class="live">Checked out</span><p class="clock">${dur(mine.checkOut-mine.checkIn)}</p><p class="sub">${esc(tm(mine.checkIn))} – ${esc(tm(mine.checkOut))}${n?' · '+done+' of '+n+' delivered':''}</p></div><div class="sa"><button type="button" id="undo" class="btn">Undo check out</button></div></section>
+  return `<section class="shift k-out"><div class="sl"><span class="live">Checked out</span><p class="clock">${dur(worked(mine,now))}</p><p class="sub">${esc(tm(mine.checkIn))} – ${esc(tm(mine.checkOut))}${brkMs(mine,now)?' · '+dur(brkMs(mine,now))+' on break':''}${n?' · '+done+' of '+n+' delivered':''}</p></div><div class="sa"><button type="button" id="undo" class="btn">Undo check out</button></div></section>
 ${n?`<ul class="items done-list">${it.map(i=>li(i,0,false,false)).join('')}</ul>`:''}
 ${mine.note?`<p class="note"><b>Note</b>${esc(mine.note)}</p>`:''}
 ${inView('Next shift')}`;
@@ -296,7 +310,7 @@ function inView(lead){
   const carry=left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${plural(left.length,'unfinished job')}</label>`:'';
   if(lead)return `<section class="shift k-next"><div class="sl"><span class="live">${esc(lead)}</span><p class="sub">Starts a fresh board. Add your jobs and their ETAs right after.</p>${carry}</div><div class="sa"><button type="button" id="cin" class="btn pri">Check in</button></div></section>`;
   const today=wday(Date.now()),offToday=offList().includes(today);
-  const last=mine&&mine.checkIn&&mine.checkOut?'Last shift '+keyLabel(String(mine.date))+' · '+dur(mine.checkOut-mine.checkIn):'';
+  const last=mine&&mine.checkIn&&mine.checkOut?'Last shift '+keyLabel(String(mine.date))+' · '+dur(worked(mine,Date.now()))+' worked':'';
   return `<section class="shift hero k-${offToday?'dayoff':'none'}"><div class="sl"><span class="live">${offToday?'Day off':'Not checked in'}</span><p class="clock">${offToday?'Enjoy your day off':'Ready to start?'}</p><p class="sub">${esc(offToday?'You can still check in if plans change.':last||'Check in, then add your jobs with an ETA.')}</p>${carry}</div>
 <div class="sa"><button type="button" id="cin" class="btn pri">Check in</button>${offToday?`<button type="button" class="btn" data-unoff="${today}">Cancel day off</button>`:'<button type="button" id="offtoday" class="btn">I\'m off today</button>'}</div></section>`;
 }
@@ -315,8 +329,9 @@ function renderMe(){
 function fit(t){t.style.height='auto';t.style.height=t.scrollHeight+'px'}
 function tickMe(){
   if(!mine||myState(Date.now())!=='work')return;
-  const now=Date.now(),d=$('dur'),w=$('wrapl');
-  if(d)d.textContent=dur(now-mine.checkIn);
+  const now=Date.now(),d=$('dur'),w=$('wrapl'),bd=$('bdur'),ob=openBrk(mine);
+  if(d)d.textContent=dur(worked(mine,now));
+  if(bd&&ob)bd.textContent=dur(now-ob.s);
   if(w)w.textContent=wrapTxt();
   for(const r of document.querySelectorAll('#mylist li[data-id]')){
     const i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i)continue;
@@ -339,9 +354,10 @@ function pubOf(s){
   const now=Date.now(),c=calc(s.items||[],now);
   const prev=tdocs.get(me),h=Object.assign({},prev&&prev.hist&&typeof prev.hist==='object'?prev.hist:{}),cut=wday(now-40*DAY);
   for(const k of Object.keys(h))if(!h[k]||!h[k].d||h[k].d<cut)delete h[k];
-  h[s.id]={d:s.date,n:c.n,done:c.done,onTime:c.onTime,late:c.lateDone+c.overdue,ms:s.checkIn&&s.checkOut?s.checkOut-s.checkIn:0};
+  h[s.id]={d:s.date,n:c.n,done:c.done,onTime:c.onTime,late:c.lateDone+c.overdue,ms:s.checkIn&&s.checkOut?worked(s,s.checkOut):0};
+  const ob=s.checkOut?null:openBrk(s),bms=brkList(s).filter(b=>b.e).reduce((t,b)=>t+Math.max(0,b.e-b.s),0);
   return{name:myName,shift:s.id,date:s.date,checkIn:s.checkIn||null,checkOut:s.checkOut||null,n:c.n,done:c.done,onTime:c.onTime,lateDone:c.lateDone,
-    open:(s.items||[]).filter(i=>i.st!=='d').map(i=>({eta:i.eta||0,miss:i.miss?1:0})),hist:h,offDays:offList().filter(d=>d>=cut)};
+    open:(s.items||[]).filter(i=>i.st!=='d').map(i=>({eta:i.eta||0,miss:i.miss?1:0})),hist:h,offDays:offList().filter(d=>d>=cut),brk:ob?ob.s:null,bms};
 }
 function fail(e){
   const c=e&&e.code;
@@ -394,9 +410,11 @@ if(ME){
     if(t.classList.contains('dcancel'))return dropDelay();
     if(t.classList.contains('dopen')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||!i.eta)return;openDelay(r,i,hhmm(i.eta));const d=r.querySelector('.dt');if(d){d.focus();if(d.showPicker)try{d.showPicker()}catch(e){}}return}
     if(t.classList.contains('dsave'))return saveDelay(t.closest('li[data-id]'));
-    if(t.id==='cout'){pendDelay=null;mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();save();renderMe();return}
+    if(t.id==='brk'){if(openBrk(mine))return;mine.breaks=[...brkList(mine),{s:Date.now(),e:null}].slice(-30);save();renderMe();return}
+    if(t.id==='back'){const b=openBrk(mine);if(b)b.e=Date.now();save();renderMe();return}
+    if(t.id==='cout'){pendDelay=null;mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();const b=openBrk(mine);if(b)b.e=mine.checkOut;save();renderMe();return}
     if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
-    if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;save();renderMe();return}
+    if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;const b=openBrk(mine);if(b)b.e=Math.max(b.s,v);save();renderMe();return}
     if(t.classList.contains('x')){const id=t.closest('li').dataset.id;if(pendDelay&&pendDelay.id===id)pendDelay=null;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
   });
   ME.addEventListener('submit',e=>{
