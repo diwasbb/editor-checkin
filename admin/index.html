@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../style.css?v=7">
+<link rel="stylesheet" href="../style.css?v=8">
 </head>
 <body data-mode="admin" class="gated">
 <header class="top">
@@ -74,6 +74,19 @@
       </div>
       <div id="board" class="board"><p class="empty">Loading the team…</p></div>
     </section>
+    <section class="blk" aria-labelledby="ah">
+      <div class="th"><div><h2 id="ah">Assign projects</h2><p class="sub">They go to the editor's backlog. Nothing counts toward their day until they start a project.</p></div></div>
+      <form id="asg" class="asg" autocomplete="off">
+        <div class="asr">
+          <label for="aed">Editor</label><select id="aed"><option value="">Loading…</option></select>
+          <label for="aty">Type</label><select id="aty"></select>
+          <label for="adue">Due <span class="sub">optional</span></label><input type="date" id="adue">
+        </div>
+        <label for="atx" class="vh">Projects, one per line</label>
+        <textarea id="atx" rows="4" placeholder="Paste projects, one per line, e.g.&#10;Podcast ep 13 full edit&#10;Podcast ep 13 shorts"></textarea>
+        <div class="asf"><button class="btn sm">Add to backlog</button><p class="sub" id="amsg" role="status" hidden></p></div>
+      </form>
+    </section>
     <div class="duo">
       <section class="blk" aria-labelledby="lh">
         <div class="th">
@@ -106,6 +119,6 @@
     <p class="foot">Each shift is filed under the Nepal date it started and stays open until the editor checks out. Clock times show in your own time zone.</p>
   </div>
 </main>
-<script type="module" src="../app.js?v=7"></script>
+<script type="module" src="../app.js?v=8"></script>
 </body>
 </html>

@@ -351,3 +351,42 @@ body[data-mode=editor] .top h1{font-size:clamp(30px,3.6vw,44px)}
 .cog .ct{grid-column:1/-1;font-weight:700;overflow-wrap:anywhere}
 .cog .ct .sub{display:block;font-weight:500}
 @media(max-width:640px){.cog li{grid-template-columns:1fr}}
+/* backlog */
+.blf summary .count{margin-left:0}
+.blf .fbody{display:grid;gap:12px}
+.bll{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.bli{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.bli[draggable]{cursor:grab}
+.bli.soon{border-color:rgba(253,134,77,.4)}
+.bli.late{border-color:rgba(253,134,77,.7)}
+.bli.soon .sub,.bli.late .sub{color:var(--org)}
+.blm{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 0}
+.blt{font-weight:700;overflow-wrap:anywhere}
+.blm .sub{flex-basis:100%;font-size:13px}
+.bla{display:flex;align-items:center;gap:4px}
+.bla .btn{min-height:34px}
+.bla .x{min-height:34px;width:30px;font-size:20px;padding:0}
+.bladd{display:grid;gap:8px}
+.bladd textarea{min-height:72px;resize:vertical}
+.blrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.blrow select,.blrow input{min-height:40px}
+.blrow select{flex:1 1 9rem}
+.blrow input{flex:1 1 9rem}
+.blrow .btn{min-height:40px;flex:1 1 8rem}
+#blty.empty{color:var(--org);border-color:rgba(253,134,77,.5)}
+.cbl{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 12px;margin:0 14px 14px;padding-top:10px;border-top:1px solid var(--line)}
+.cbl details{flex:1;min-width:0}
+.cbh{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;list-style:none;cursor:pointer;min-height:28px}
+.cbl p.cbh{cursor:default;margin:0;flex:1}
+.cbh::-webkit-details-marker{display:none}
+.cbh .count{margin-left:0}
+.cbh .meta{font-weight:500;color:var(--mute);font-size:13px}
+.cbl .items{padding:0;margin-top:6px}
+.cbl .items li{grid-template-columns:10px minmax(0,1fr) auto}
+.cbl .lnk{font-size:13px;font-weight:700;min-height:28px}
+.asg{display:grid;gap:10px}
+.asr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center}
+.asr label{font-size:14px;font-weight:700;color:var(--mute)}
+@media(min-width:760px){.asr{grid-template-columns:auto minmax(0,1.4fr) auto minmax(0,1fr) auto minmax(0,1fr)}}
+.asg textarea{min-height:96px;resize:vertical}
+.asf{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}

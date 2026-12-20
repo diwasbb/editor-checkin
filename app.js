@@ -48,6 +48,12 @@ function dayOpts(sel){
   if(sel&&sel>o[0][0]&&!o.some(([v])=>v===sel)){const[y,m,d]=sel.split('-').map(Number);o.push([sel,dshort(new Date(y,m-1,d,12).getTime())])}
   return o.map(([v,l])=>`<option value="${v}"${v===sel?' selected':''}>${esc(l)}</option>`).join('');
 }
+// backlog: projects given but not started; backlog/<uid>/items/<id> = {t,ty,due:'YYYY-MM-DD'|'',at,by:'admin'|'editor'}
+const parseLines=v=>String(v||'').split(/\r?\n/).map(l=>l.replace(/^\s*(?:[-*•·]|\d+[.)])\s*/,'').replace(/\s+/g,' ').trim().slice(0,120)).filter(Boolean).slice(0,50);
+const dayDiff=k=>Math.round((new Date(k+'T12:00')-new Date(ldate(Date.now())+'T12:00'))/DAY);
+function dueTxt(k){const n=dayDiff(k),[y,m,d]=k.split('-').map(Number),t=new Date(y,m-1,d,12);return n===0?'today':n===1?'tomorrow':n>1&&n<7?t.toLocaleDateString([],{weekday:'short'}):t.toLocaleDateString([],{month:'short',day:'numeric'})}
+const blSort=(a,b)=>(a[1].due||'9999')<(b[1].due||'9999')?-1:(a[1].due||'9999')>(b[1].due||'9999')?1:(+a[1].at||0)-(+b[1].at||0);
+const blDue=b=>b&&/^\d{4}-\d{2}-\d{2}$/.test(b.due||'')?b.due:'';
 const tyOpts=sel=>(sel?'':'<option value="">Type…</option>')+TY.map(([v,l])=>`<option value="${v}"${v===sel?' selected':''}>${l}</option>`).join('');
 const pctOpts=sel=>'<option value="">How far along?</option>'+[10,20,30,40,50,60,70,80,90].map(p=>`<option value="${p}"${String(p)===String(sel)?' selected':''}>${p}%</option>`).join('');
 const clone=o=>JSON.parse(JSON.stringify(o));
@@ -68,7 +74,8 @@ let fs=null,auth=null,db=null,me=null,myName='',isOwner=false,readOnly=false,boo
 let tdocs=new Map(),tSeen=false,tReady=false;   // team/<uid>: public status, no job names
 let mine=null,mSeen=false,myOff=null;             // pipes/<my uid>: my private shift
 let pdocs=new Map(),pSeen=false,hist=null;        // admin: pipes/*
-let reqs=new Map(),mems=new Map();                // admin: requests/*, members/*
+let reqs=new Map(),mems=new Map();
+const bls=new Map(),blSubs=new Map();                // admin: backlog/<uid>/items/*                // admin: requests/*, members/*
 let pendDelay=null,names={},pend=null,busy=false,lastMe=null,lbMode='day',pendingName='',authMode='in';
 let viewDay=wday(Date.now());
 
@@ -176,6 +183,15 @@ function li(i,now,lateOk,rel){
   const dl=delayTxt(i),pg=progTxt(i,now),ty=TYN[i.ty]?i.ty:'';
   return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${ty?`<span class="tyc t-${ty}">${TYN[ty]}</span>`:''}${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span>${pg?`<span class="pg">${esc(pg)}</span>`:''}${dl?`<span class="dl">${esc(dl)}</span>`:''}</li>`;
 }
+const openCbl=new Set();
+function blBlock(id){
+  const items=[...(bls.get(id)||new Map())].sort(blSort),nd=items.find(([,b])=>blDue(b));
+  const head=`<span>Backlog</span><span class="count">${items.length}</span>${nd?`<span class="meta">next due ${esc(dueTxt(blDue(nd[1])))}</span>`:''}`;
+  const asg=`<button type="button" class="lnk" data-asg="${esc(id)}">Assign</button>`;
+  if(!items.length)return `<div class="cbl"><p class="cbh">${head}${asg}</p></div>`;
+  return `<div class="cbl"><details data-cbl="${esc(id)}"${openCbl.has(id)?' open':''}><summary class="cbh">${head}</summary>
+<ul class="items">${items.map(([k,b])=>{const ty=TYN[b.ty]?b.ty:'',due=blDue(b);return `<li class="s-q${due&&dayDiff(due)<0?' late':''}"><span class="dot"></span><span class="t">${ty?`<span class="tyc t-${ty}">${TYN[ty]}</span>`:''}${esc(b.t)}</span><button type="button" class="rm" data-blrm="${esc(id)}" data-blid="${esc(k)}">Remove</button><span class="eta">${due?'Due '+esc(dueTxt(due)):'No due date'} · ${b.by==='admin'?'assigned by you':'added by editor'}</span></li>`}).join('')}</ul></details>${asg}</div>`;
+}
 function card(id,s,st,now,isLive){
   s=s||{};
   const items=Array.isArray(s.items)?s.items:[],n=items.length,done=items.filter(i=>i.st==='d').length;
@@ -195,7 +211,7 @@ function card(id,s,st,now,isLive){
 ${n?`<ul class="items">${items.map(i=>li(i,now,isLive,st==='work'||st==='break')).join('')}</ul>`:''}
 ${bl.length?`<p class="brks"><b>Breaks</b>${esc(bl.map(b=>tm(b.s)+'–'+(b.e?tm(b.e):s.checkOut?tm(s.checkOut):'now')).join(', '))} · ${dur(brkMs(s,now))} total</p>`:''}
 ${s.note?`<p class="note"><b>Note</b>${esc(s.note)}</p>`:''}`;
-  return `<article class="card k-${st}"><header><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></div><span class="pill">${pill}</span></header>${body}</article>`;
+  return `<article class="card k-${st}"><header><span class="av" aria-hidden="true">${initial(name)}</span><div><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></div><span class="pill">${pill}</span></header>${body}${isLive&&ADMIN&&mems.has(id)?blBlock(id):''}</article>`;
 }
 function renderOwn(){
   if(!$('board')||!boot)return;
@@ -232,6 +248,13 @@ function renderHours(){
   }).sort((x,y)=>y.c-x.c||nm(x.id).localeCompare(nm(y.id)));
   const f=ms=>ms?dur(ms):'–';
   $('hbody').innerHTML=rows.length?rows.map(r=>`<tr><td>${esc(nm(r.id))}</td><td>${f(r.a)}</td><td>${f(r.b)}</td><td>${f(r.c)}</td><td>${r.off||'–'}</td></tr>`).join(''):'<tr><td colspan="5">No shifts yet.</td></tr>';
+}
+function renderAssign(){
+  const sel=$('aed');if(!sel||!boot)return;
+  const v=sel.value,m=[...mems].sort((a,b)=>String(a[1].name||'').localeCompare(String(b[1].name||'')));
+  sel.innerHTML='<option value="">Pick an editor</option>'+m.map(([id,d])=>`<option value="${esc(id)}">${esc(d.name||d.email||'Editor')}</option>`).join('');
+  if(mems.has(v))sel.value=v;
+  if(!$('aty').options.length)$('aty').innerHTML=tyOpts('');
 }
 function renderEditors(){
   if(!$('reqs')||!boot)return;
@@ -312,6 +335,45 @@ function coView(now){
 <div class="dacts"><button type="button" id="cosave" class="btn sm">Save and check out</button><button type="button" id="cocancel" class="lnk">Not yet</button></div>
 <p class="err" id="coerr" role="alert" hidden></p></section>`;
 }
+let bl=new Map(),blDirty=false,blDraft='',blDueV='',blTy=lastTy;
+function blView(work){
+  const items=[...bl].sort(blSort),n=items.length,nd=items.find(([,b])=>blDue(b)),adm=items.filter(([,b])=>b.by==='admin').length;
+  const meta=n?(nd?'Next due '+dueTxt(blDue(nd[1])):'No due dates')+(adm?' · '+adm+' from your admin':''):'Nothing waiting';
+  const rows=items.map(([k,b])=>{const ty=TYN[b.ty]?b.ty:'',due=blDue(b),dd=due?dayDiff(due):99;
+    return `<li class="bli${dd<0?' late':dd<=1?' soon':''}" data-bl="${esc(k)}"${work?' draggable="true"':''}><div class="blm">${ty?`<span class="tyc t-${ty}">${TYN[ty]}</span>`:''}<span class="blt">${esc(b.t)}</span><span class="sub">${due?'Due '+esc(dueTxt(due)):'No due date'}${b.by==='admin'?' · from your admin':''}</span></div><div class="bla">${work?'<button type="button" class="btn sm blgo">Start</button>':''}<button type="button" class="x blx" aria-label="Remove from backlog">×</button></div></li>`}).join('');
+  return `<details class="fold blf" data-fold="bl"${openFolds.has('bl')?' open':''}><summary><span>Backlog</span>${n?`<span class="count">${n}</span>`:''}<span class="meta">${esc(meta)}</span></summary><div class="fbody">
+${n?`<ul class="bll">${rows}</ul><p class="sub">${work?'Start a project, or drag it onto the board, when you begin it. It counts toward today from then on.':'Check in to start a project from here.'}</p>`:'<p class="sub">Projects you\'ve been given but haven\'t started. They don\'t count toward today until you start them.</p>'}
+<form id="bladd" class="bladd" autocomplete="off"><label for="blt" class="vh">Projects to add, one per line</label><textarea id="blt" rows="3" placeholder="Paste projects, one per line">${esc(blDraft)}</textarea>
+<div class="blrow"><label for="blty" class="vh">Type of video</label><select id="blty" class="${blTy?'':'empty'}">${tyOpts(blTy)}</select><label for="bldue" class="eta-l">Due</label><input type="date" id="bldue" value="${esc(blDueV)}"><button class="btn sm">Add to backlog</button></div></form>
+</div></details>`;
+}
+async function addBl(){
+  const lines=parseLines($('blt').value);if(!lines.length){$('blt').focus();return}
+  const ty=$('blty').value;if(!TYN[ty]){$('blty').setCustomValidity('Pick what kind of video these are');$('blty').reportValidity();return}
+  const due=$('bldue').value||'',now=Date.now(),b=$('bladd').querySelector('button');b.disabled=true;
+  lastTy=blTy=ty;try{localStorage.setItem('lastTy',ty)}catch(e){}
+  try{
+    await Promise.all(lines.map((t,k)=>db.doc('backlog/'+me+'/items/'+newId()+k).set({t,ty,due,at:now+k,by:'editor'})));
+    blDraft='';blDueV='';openFolds.add('bl');renderMe();
+  }catch(e){b.disabled=false;fail(e)}
+}
+async function startBl(id,st){
+  const b=bl.get(id);if(!b||!mine||myState(Date.now())!=='work')return;
+  if(!ST.some(([v])=>v===st))st='q';
+  const now=Date.now(),it={id:newId(),t:String(b.t||'').slice(0,120)||'Untitled',st,ty:TYN[b.ty]?b.ty:'',eta:null};
+  if(st==='d')it.done=now;
+  (mine.items=mine.items||[]).push(it);bl.delete(id);
+  // ask for an ETA straight away, starting from the due date if there is one
+  if(st!=='d'){const due=blDue(b);pendDelay={id:it.id,v:'',day:due&&dayDiff(due)>=0&&dayDiff(due)<31?due:ldate(now),why:'',note:'',set:true}}
+  save();renderMe();
+  const r=document.querySelector('#mylist li[data-id="'+CSS.escape(it.id)+'"]');if(r){r.scrollIntoView({block:'nearest'});const d=r.querySelector('.dt');if(d)d.focus()}
+  try{await db.doc('backlog/'+me+'/items/'+id).delete()}catch(e){fail(e)}
+}
+async function dropBl(id){
+  const b=bl.get(id);if(!b)return;
+  if(b.by==='admin'&&!confirm('Remove "'+b.t+'" from your backlog? Your admin assigned it.'))return;
+  try{await db.doc('backlog/'+me+'/items/'+id).delete()}catch(e){fail(e)}
+}
 function doCheckout(){
   pendDelay=null;pendProg=null;coPend=false;coDraft={};pStop();
   mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();
@@ -365,6 +427,7 @@ ${top}
 </section>
 ${ob?'':coPend?coView(now):pomoView()}
 <form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nty" class="vh">Type of video</label><select id="nty" class="nty${lastTy?'':' empty'}">${tyOpts(lastTy)}</select><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="nd" class="eta-l">ETA</label><select id="nd" class="nd">${dayOpts(ldate(now))}</select><label for="ne" class="vh">ETA time</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
+${blView(true)}
 <div id="mylist" class="kb">${cols}</div>`;
 }
 function offView(now){
@@ -410,7 +473,7 @@ function renderMe(){
   if(!mSeen){b.innerHTML='<p class="big">Loading your day…</p>';return}
   const st=lastMe=myState(now);
   const top=st==='work'?workView(now):st==='off'?offView(now):st==='stale'?staleView()+inView('Or start a new shift'):inView('');
-  b.innerHTML=top+(st==='stale'?'':`<div class="folds">${st==='work'?noteFold():''}${offFold()}</div>`);
+  b.innerHTML=top+(st==='work'?'':blView(false))+(st==='stale'?'':`<div class="folds">${st==='work'?noteFold():''}${offFold()}</div>`);
   for(const t of b.querySelectorAll('textarea.it'))fit(t);
 }
 // job titles wrap: grow the title box to fit its text
@@ -497,6 +560,8 @@ if(ME){
     if(t.id==='offadd'){const v=$('offd').value;if(!v||v<wday(Date.now())){$('offd').focus();return}return setOff([...offList(),v])}
     if(t.dataset.unoff)return setOff(offList().filter(d=>d!==t.dataset.unoff));
     if(t.id==='cin')return checkIn(t);
+    if(t.classList.contains('blx'))return dropBl(t.closest('[data-bl]').dataset.bl);
+    if(t.classList.contains('blgo'))return startBl(t.closest('[data-bl]').dataset.bl,'q');
     if(!mine)return;
     if(t.classList.contains('dcancel'))return dropDelay();
     if(t.classList.contains('dopen')||t.classList.contains('ie')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||i.st==='d')return;openDelay(r,i);return}
@@ -517,7 +582,9 @@ if(ME){
     if(t.classList.contains('x')){const id=t.closest('li').dataset.id;if(pendDelay&&pendDelay.id===id)pendDelay=null;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
   });
   ME.addEventListener('submit',e=>{
-    e.preventDefault();if(!mine)return;
+    e.preventDefault();
+    if(e.target.id==='bladd')return addBl();
+    if(!mine)return;
     const t=$('nt').value.trim();if(!t){$('nt').focus();return}
     const ty=$('nty').value;if(!ty){$('nty').setCustomValidity('Pick what kind of video this is');$('nty').reportValidity();return}
     lastTy=ty;try{localStorage.setItem('lastTy',ty)}catch(e){}
@@ -525,7 +592,11 @@ if(ME){
     save();renderMe();$('nt').focus();
   });
   ME.addEventListener('change',e=>{
-    const el=e.target;if(!mine)return;
+    const el=e.target;
+    if(el.id==='blty'){blTy=el.value;el.setCustomValidity('');el.classList.toggle('empty',!el.value);return}
+    if(el.id==='bldue'){blDueV=el.value;return}
+    if(el.id==='blt'){blDraft=el.value;return}
+    if(!mine)return;
     if(el.id==='note'){mine.note=el.value.trim();save();return}
     if(el.id==='nty'){el.setCustomValidity('');el.classList.toggle('empty',!el.value);return}
     if(el.id==='nd'||el.id==='ne')return;
@@ -566,9 +637,9 @@ function saveDelay(r){
 if(ME){
   ME.addEventListener('toggle',e=>{const f=e.target;if(f&&f.dataset&&f.dataset.fold){if(f.open)openFolds.add(f.dataset.fold);else openFolds.delete(f.dataset.fold)}},true);
   ME.addEventListener('dragstart',e=>{
-    const c=e.target.closest&&e.target.closest('li.job');
+    const c=e.target.closest&&e.target.closest('li.job,li.bli[draggable]');
     if(!c||/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName))return;
-    dragId=c.dataset.id;e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',dragId)}catch(x){}
+    dragId=c.dataset.id||'bl:'+c.dataset.bl;e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',dragId)}catch(x){}
     c.classList.add('dragging');
   });
   ME.addEventListener('dragend',()=>{dragId=null;for(const x of document.querySelectorAll('.dragging,.col.over'))x.classList.remove('dragging','over')});
@@ -578,13 +649,14 @@ if(ME){
     for(const x of document.querySelectorAll('.col.over'))if(x!==col)x.classList.remove('over');
     col.classList.add('over');
   });
-  ME.addEventListener('drop',e=>{const col=dragId&&e.target.closest&&e.target.closest('.col');if(!col)return;e.preventDefault();const id=dragId;dragId=null;moveJob(id,col.dataset.col)});
+  ME.addEventListener('drop',e=>{const col=dragId&&e.target.closest&&e.target.closest('.col');if(!col)return;e.preventDefault();const id=dragId;dragId=null;if(id.startsWith('bl:'))return startBl(id.slice(3),col.dataset.col);moveJob(id,col.dataset.col)});
   ME.addEventListener('input',e=>{
     const el=e.target;
     if(el.classList.contains('dn')&&pendDelay)pendDelay.note=el.value.trim();
     if(el.classList.contains('pnote')&&pendProg)pendProg.note=el.value;
     if(el.classList.contains('cnote')){const c=el.closest('[data-co]').dataset.co;coDraft[c]=Object.assign(coDraft[c]||{},{note:el.value})}
     if(el.classList.contains('it'))fit(el);
+    if(el.id==='blt')blDraft=el.value;
   });
   ME.addEventListener('keydown',e=>{
     const el=e.target;if(e.key!=='Enter')return;
@@ -603,6 +675,29 @@ if(dayIn){
     if(v===t)renderOwn();else if(db)loadHist(v);
   });
   $('tod').addEventListener('click',()=>{dayIn.value=viewDay=wday(Date.now());renderOwn()});
+}
+// admin: assign projects to an editor's backlog
+if($('asg')){
+  $('asg').addEventListener('submit',async e=>{
+    e.preventDefault();if(!db||!isOwner)return;
+    const uid=$('aed').value,lines=parseLines($('atx').value),ty=$('aty').value,due=$('adue').value||'',btn=$('asg').querySelector('button');
+    if(!uid){$('aed').focus();return say('amsg','Pick an editor first.')}
+    if(!lines.length){$('atx').focus();return say('amsg','Paste at least one project, one per line.')}
+    if(!TYN[ty]){$('aty').focus();return say('amsg','Pick what kind of video these are.')}
+    btn.disabled=true;say('amsg','Adding…');const now=Date.now();
+    try{
+      await Promise.all(lines.map((t,k)=>db.doc('backlog/'+uid+'/items/'+newId()+k).set({t,ty,due,at:now+k,by:'admin'})));
+      $('atx').value='';say('amsg','Added '+plural(lines.length,'project')+' to '+nm(uid)+'\'s backlog.');
+    }catch(err){say('amsg',err&&err.code==='permission-denied'?'Not allowed yet. Publish the updated Firebase rules first.':'Couldn\'t add them. Check your connection and try again.')}
+    btn.disabled=false;
+  });
+  document.addEventListener('click',async e=>{
+    const a=e.target.closest('[data-asg]');
+    if(a){$('aed').value=a.dataset.asg;$('asg').scrollIntoView({behavior:'smooth',block:'center'});$('atx').focus({preventScroll:true});return}
+    const r=e.target.closest('[data-blrm]');if(!r||!db)return;
+    r.disabled=true;try{await db.doc('backlog/'+r.dataset.blrm+'/items/'+r.dataset.blid).delete()}catch(err){r.disabled=false;r.textContent="Couldn't remove"}
+  });
+  document.addEventListener('toggle',e=>{const d=e.target;if(d&&d.dataset&&d.dataset.cbl){if(d.open)openCbl.add(d.dataset.cbl);else openCbl.delete(d.dataset.cbl)}},true);
 }
 // admin actions: approve, decline, remove (two clicks for the last two)
 document.addEventListener('click',async e=>{
@@ -630,7 +725,7 @@ setInterval(()=>{
   const now=Date.now(),old=dayIn?dayIn.max:'',t=setToday();
   if(dayIn&&old!==t&&viewDay===old){viewDay=t;dayIn.value=t}
   renderTeam();renderHours();if(viewDay===t)renderOwn();
-  if(boot&&mine&&myState(now)!==lastMe&&!focusedIn())renderMe();else tickMe();
+  if(boot&&(blDirty||mine&&myState(now)!==lastMe)&&!focusedIn()){blDirty=false;renderMe()}else tickMe();
 },30000);
 
 /* ---- sign-in ---- */
@@ -685,7 +780,7 @@ function start(u){
   me=u.uid;names[me]=myName;db=DB;boot=true;
   document.body.classList.remove('gated');$('out').hidden=false;
   if($('who'))$('who').textContent=myName;
-  renderMe();renderTeam();renderOwn();renderHours();renderEditors();
+  renderMe();renderTeam();renderOwn();renderHours();renderEditors();renderAssign();
   const lt=setTimeout(()=>{if(!tReady)say('bmsg',tSeen?'Showing saved data. The board may be out of date.':"Can't reach the board yet. Still trying…")},10000);
   db.collection('team').onSnapshot(q=>{
     tSeen=true;tdocs=new Map(q.docs.map(d=>[d.id,d.data()]));
@@ -700,12 +795,19 @@ function start(u){
     const d=s.exists?s.data():null,nx=d?JSON.stringify(d):'null';
     if(first||nx!==JSON.stringify(mine)){mine=d?clone(d):null;renderMe()}
   },e=>{if(e&&e.code==='permission-denied')readOnly=true;mSeen=true;renderMe()});
+  if(!ADMIN)db.collection('backlog/'+me+'/items').onSnapshot(q=>{
+    bl=new Map(q.docs.map(d=>[d.id,d.data()]));
+    if(busy||pend||focusedIn()){blDirty=true;return}
+    renderMe();
+  },()=>{});
   if(ADMIN){
     db.collection('pipes').onSnapshot(q=>{pSeen=true;pdocs=new Map(q.docs.map(d=>[d.id,d.data()]));renderOwn()},()=>{pSeen=true;renderOwn()});
     onSnapshot(collection(fs,'members'),q=>{
       mems=new Map(q.docs.map(d=>[d.id,d.data()]));
       for(const[id,d]of mems)if(!names[id]&&d&&d.name)names[id]=String(d.name);
-      renderEditors();renderTeam();renderOwn();renderHours();
+      for(const id of mems.keys())if(!blSubs.has(id))blSubs.set(id,db.collection('backlog/'+id+'/items').onSnapshot(q=>{bls.set(id,new Map(q.docs.map(d=>[d.id,d.data()])));renderOwn()},()=>{}));
+      for(const[id,un]of blSubs)if(!mems.has(id)){un();blSubs.delete(id);bls.delete(id)}
+      renderEditors();renderAssign();renderTeam();renderOwn();renderHours();
     },()=>{});
     onSnapshot(collection(fs,'requests'),q=>{reqs=new Map(q.docs.map(d=>[d.id,d.data()]));renderEditors()},()=>{});
   }
