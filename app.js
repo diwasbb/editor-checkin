@@ -24,6 +24,32 @@ const dayName=t=>new Date(t).toLocaleDateString([],{weekday:'short',month:'short
 const dur=ms=>{ms=Math.max(0,ms);const h=Math.floor(ms/H),m=Math.floor(ms%H/M);return h?h+'h '+m+'m':m+'m'};
 const hhmm=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
 const fromHHMM=(v,base)=>{if(!v)return null;const[h,m]=v.split(':').map(Number);const d=new Date(base);d.setHours(h,m,0,0);let t=d.getTime();if(t<base-6*H)t+=DAY;return t};
+// job types, ETAs on later days, progress updates
+const TY=[['s','Short-form'],['t','Trailer'],['l','Long-form'],['o','Other']],TYN=Object.fromEntries(TY);
+const ldate=t=>{const d=new Date(t);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
+const dshort=t=>new Date(t).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});
+const etaTxt=(t,now)=>{
+  now=now||Date.now();const k=ldate(t);if(k===ldate(now))return tm(t);if(k===ldate(now+DAY))return 'Tomorrow '+tm(t);
+  const days=Math.round((new Date(k+'T12:00')-new Date(ldate(now)+'T12:00'))/DAY);
+  return days>0&&days<7?new Date(t).toLocaleDateString([],{weekday:'short'})+' '+tm(t):new Date(t).toLocaleDateString([],{month:'short',day:'numeric'})+', '+tm(t);
+};
+const farDur=ms=>ms>=DAY?Math.floor(ms/DAY)+'d '+Math.floor(ms%DAY/H)+'h':dur(ms);
+// due on a later day than the shift started (and not just a late-night ETA): needs progress updates
+const multiDay=(i,base)=>!!i&&i.st!=='d'&&!!i.eta&&ldate(i.eta)>ldate(base)&&i.eta-base>12*H;
+const progSince=(i,t)=>Array.isArray(i.prog)&&i.prog.some(p=>p&&p.at>=t);
+function progTxt(i,now){
+  const a=Array.isArray(i.prog)?i.prog.filter(p=>p&&p.at):[],l=a[a.length-1];if(!l)return '';
+  return 'Update '+(ldate(l.at)===ldate(now||Date.now())?tm(l.at):dshort(l.at))+(l.pct?' · '+l.pct+'%':'')+(l.note?' · '+l.note:'');
+}
+const etaFrom=(key,v)=>{if(!v)return null;if(!key||key===ldate(Date.now()))return fromHHMM(v,Date.now());const[y,m,d]=key.split('-').map(Number),[h,mi]=v.split(':').map(Number);return new Date(y,m-1,d,h,mi).getTime()};
+function dayOpts(sel){
+  const now=Date.now(),o=[];
+  for(let k=0;k<31;k++){const t=now+k*DAY;o.push([ldate(t),k===0?'Today':k===1?'Tomorrow':dshort(t)])}
+  if(sel&&sel>o[0][0]&&!o.some(([v])=>v===sel)){const[y,m,d]=sel.split('-').map(Number);o.push([sel,dshort(new Date(y,m-1,d,12).getTime())])}
+  return o.map(([v,l])=>`<option value="${v}"${v===sel?' selected':''}>${esc(l)}</option>`).join('');
+}
+const tyOpts=sel=>(sel?'':'<option value="">Type…</option>')+TY.map(([v,l])=>`<option value="${v}"${v===sel?' selected':''}>${l}</option>`).join('');
+const pctOpts=sel=>'<option value="">How far along?</option>'+[10,20,30,40,50,60,70,80,90].map(p=>`<option value="${p}"${String(p)===String(sel)?' selected':''}>${p}%</option>`).join('');
 const clone=o=>JSON.parse(JSON.stringify(o));
 const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const plural=(n,w)=>n+' '+w+(n===1?'':'s');
@@ -33,8 +59,8 @@ function delayTxt(i){
   const d=Array.isArray(i.delays)?i.delays.filter(x=>x&&typeof x==='object'&&x.from):[];
   if(!d.length)return '';
   const l=d[d.length-1],why=(RSN[l.why]||'Other')+(l.note?': '+l.note:'');
-  if(d.length===1)return (l.to?'Pushed back from '+tm(l.from):'ETA removed, was '+tm(l.from))+' · '+why;
-  return 'Moved '+d.length+' times, first ETA '+tm(d[0].from)+(l.to?'':', ETA now removed')+' · Latest: '+why;
+  if(d.length===1)return (l.to?'Pushed back from '+etaTxt(l.from):'ETA removed, was '+etaTxt(l.from))+' · '+why;
+  return 'Moved '+d.length+' times, first ETA '+etaTxt(d[0].from)+(l.to?'':', ETA now removed')+' · Latest: '+why;
 }
 const ME=$('me'),dayIn=$('day');
 
@@ -145,16 +171,16 @@ function li(i,now,lateOk,rel){
   const late=lateOk&&i.st!=='d'&&i.eta&&now>i.eta;
   let e;
   if(i.st==='d')e=i.done?'Delivered '+tm(i.done):'Delivered';
-  else if(i.eta)e='ETA '+tm(i.eta)+(rel?(late?' · '+dur(now-i.eta)+' late':' · in '+dur(i.eta-now)):(late?' · past ETA':''))+(lateOk&&!late&&i.miss?' · counted late':'');
+  else if(i.eta)e='ETA '+etaTxt(i.eta,now)+(rel?(late?' · '+farDur(now-i.eta)+' late':' · in '+farDur(i.eta-now)):(late?' · past ETA':''))+(lateOk&&!late&&i.miss?' · counted late':'');
   else e='No ETA yet';
-  const dl=delayTxt(i);
-  return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span>${dl?`<span class="dl">${esc(dl)}</span>`:''}</li>`;
+  const dl=delayTxt(i),pg=progTxt(i,now),ty=TYN[i.ty]?i.ty:'';
+  return `<li class="s-${esc(i.st)}${late?' late':''}"><span class="dot"></span><span class="t">${ty?`<span class="tyc t-${ty}">${TYN[ty]}</span>`:''}${esc(i.t)}</span><span class="tag">${esc(STN[i.st]||'')}</span><span class="eta">${esc(e)}</span>${pg?`<span class="pg">${esc(pg)}</span>`:''}${dl?`<span class="dl">${esc(dl)}</span>`:''}</li>`;
 }
 function card(id,s,st,now,isLive){
   s=s||{};
   const items=Array.isArray(s.items)?s.items:[],n=items.length,done=items.filter(i=>i.st==='d').length;
   const moved=items.filter(i=>Array.isArray(i.delays)&&i.delays.length).length;
-  const wrap=Math.max(0,...items.filter(i=>i.st!=='d').map(i=>i.eta||0));
+  const wrap=Math.max(0,...items.filter(i=>i.st!=='d'&&!multiDay(i,s.checkIn||now)).map(i=>i.eta||0));
   const name=nm(id);let sub;
   const bl=brkList(s),ob=openBrk(s)||(s.brk&&!s.checkOut?{s:s.brk}:null);
   if(st==='work')sub='In '+tm(s.checkIn)+' · '+dur(worked(s,now))+' worked so far';
@@ -217,31 +243,88 @@ function renderEditors(){
 }
 
 /* ---- editor: your board ---- */
-function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d').map(i=>i.eta||0));return !w?'':w<Date.now()?' · all your ETAs have passed':' · wrapping up around '+tm(w)}
+function wrapTxt(){const w=Math.max(0,...(mine.items||[]).filter(i=>i.st!=='d'&&!multiDay(i,mine.checkIn)).map(i=>i.eta||0));return !w?'':w<Date.now()?' · all your ETAs have passed':' · wrapping up around '+tm(w)}
 const isLate=(i,now)=>i.st!=='d'&&i.eta&&now>i.eta;
 function delayForm(i,pd,now){
-  const k=esc(i.id);
-  return `<div class="dly" role="group" aria-label="Update the ETA"><p class="dq">Update ETA <span class="sub">Was due ${esc(tm(i.eta))}</span></p>
-<div class="dtrow"><label for="dt-${k}">New ETA</label><input id="dt-${k}" class="dt" type="time" value="${esc(pd.v||'')}"></div>
+  const k=esc(i.id),when=`<div class="dtrow"><label for="dt-${k}">${pd.set?'ETA':'New ETA'}</label><div class="dtw"><label class="vh" for="dd-${k}">Day</label><select id="dd-${k}" class="dd">${dayOpts(pd.day)}</select><input id="dt-${k}" class="dt" type="time" value="${esc(pd.v||'')}"></div></div>`;
+  if(pd.set)return `<div class="dly" role="group" aria-label="Set the ETA"><p class="dq">Set ETA</p>${when}
+<div class="dacts"><button type="button" class="btn sm dsave">Save ETA</button><button type="button" class="lnk dcancel">Cancel</button></div>
+<p class="err dmsg" role="alert" hidden></p></div>`;
+  return `<div class="dly" role="group" aria-label="Update the ETA"><p class="dq">Update ETA <span class="sub">Was due ${esc(etaTxt(i.eta,now))}</span></p>
+${when}
 <label class="vh" for="dw-${k}">Reason</label><select id="dw-${k}" class="dw"><option value="">Why the delay? Pick a reason</option>${RS.map(([v,l])=>`<option value="${v}"${v===pd.why?' selected':''}>${l}</option>`).join('')}</select>
 <label class="vh" for="dn-${k}">Note</label><input id="dn-${k}" class="dn" maxlength="140" placeholder="${pd.why==='other'?'What happened? Needed for Other':'Short note, optional'}" value="${esc(pd.note||'')}">
-<div class="dacts"><button type="button" class="btn sm dsave">Save new ETA</button><button type="button" class="lnk dcancel">Keep ${esc(tm(i.eta))}</button></div>
+<div class="dacts"><button type="button" class="btn sm dsave">Save new ETA</button><button type="button" class="lnk dcancel">Keep ${esc(etaTxt(i.eta,now))}</button></div>
 <p class="${now>i.eta?'dlate">The old ETA has already passed, so this job counts as late either way.':'dhint">Moving it before it\'s due doesn\'t count against you. Your admin sees the reason.'}</p>
 <p class="err dmsg" role="alert" hidden></p></div>`;
+}
+function progForm(i,pp){
+  const k=esc(i.id);
+  return `<div class="dly pgf" role="group" aria-label="Progress update"><p class="dq">Progress update <span class="sub">Due ${esc(etaTxt(i.eta))}</span></p>
+<label class="vh" for="pp-${k}">How far along</label><select id="pp-${k}" class="ppct">${pctOpts(pp.pct)}</select>
+<label class="vh" for="pn-${k}">What's done, what's next</label><input id="pn-${k}" class="pnote" maxlength="200" placeholder="What's done, what's next" value="${esc(pp.note||'')}">
+<div class="dacts"><button type="button" class="btn sm psave">Save update</button><button type="button" class="lnk pcancel">Cancel</button></div>
+<p class="err pmsg" role="alert" hidden></p></div>`;
 }
 function dropDelay(){
   if(!pendDelay)return;
   const id=pendDelay.id,i=(mine&&mine.items||[]).find(x=>x.id===id);pendDelay=null;
   const r=document.querySelector('#mylist li[data-id="'+CSS.escape(id)+'"]');if(!r)return;
-  const f=r.querySelector('.dly');if(f)f.remove();
-  const e=r.querySelector('.ie');if(e&&i)e.value=i.eta?hhmm(i.eta):'';
+  const f=r.querySelector('.dly:not(.pgf)');if(f)f.remove();
   const b=r.querySelector('.dopen');if(b)b.hidden=false;
 }
-function openDelay(r,i,v){
-  if(pendDelay&&pendDelay.id!==i.id)dropDelay();
-  pendDelay={id:i.id,v,why:'',note:''};
+function openDelay(r,i){
+  if(pendDelay&&pendDelay.id===i.id){const d=r.querySelector('.dt');if(d)d.focus();return}
+  if(pendDelay)dropDelay();
+  pendDelay={id:i.id,v:i.eta?hhmm(i.eta):'',day:ldate(i.eta||Date.now()),why:'',note:'',set:!i.eta};
   r.insertAdjacentHTML('beforeend',delayForm(i,pendDelay,Date.now()));
   const b=r.querySelector('.dopen');if(b)b.hidden=true;
+  const d=r.querySelector('.dt');if(d){d.focus();if(d.showPicker)try{d.showPicker()}catch(e){}}
+}
+let pendProg=null,coPend=false,coDraft={},lastTy=(()=>{try{return localStorage.getItem('lastTy')||''}catch(e){return ''}})();
+function dropProg(){
+  if(!pendProg)return;const id=pendProg.id;pendProg=null;
+  const r=document.querySelector('#mylist li[data-id="'+CSS.escape(id)+'"]');if(!r)return;
+  const f=r.querySelector('.pgf');if(f)f.remove();const b=r.querySelector('.popen');if(b)b.hidden=false;
+}
+function openProg(r,i){
+  if(pendProg&&pendProg.id===i.id)return;
+  if(pendProg)dropProg();
+  pendProg={id:i.id,pct:'',note:''};
+  r.insertAdjacentHTML('beforeend',progForm(i,pendProg));
+  const b=r.querySelector('.popen');if(b)b.hidden=true;
+  const n=r.querySelector('.pnote');if(n)n.focus();
+}
+function saveProg(r){
+  const i=r&&(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||!pendProg)return dropProg();
+  const note=r.querySelector('.pnote').value.replace(/\s+/g,' ').trim().slice(0,200),pct=+r.querySelector('.ppct').value||0,m=r.querySelector('.pmsg');
+  if(!note){m.textContent='Add a short note on what\'s done and what\'s next.';m.hidden=false;r.querySelector('.pnote').focus();return}
+  i.prog=[...(Array.isArray(i.prog)?i.prog:[]),{at:Date.now(),pct,note}].slice(-20);pendProg=null;save();renderMe();
+}
+// check-out asks for progress on unfinished jobs due on a later day
+const coNeed=()=>(mine.items||[]).filter(i=>multiDay(i,mine.checkIn)&&!progSince(i,mine.checkIn));
+function coView(now){
+  const need=coNeed();if(!need.length){coPend=false;return ''}
+  return `<section class="cog" aria-label="Progress before check-out"><div><h3>Before you check out</h3><p class="sub">Quick progress update on the ${need.length===1?'job':'jobs'} due on a later day, so your admin knows where ${need.length===1?'it stands':'they stand'}.</p></div>
+<ul>${need.map(i=>{const k=esc(i.id),d=coDraft[i.id]||{},ty=TYN[i.ty]?i.ty:'';return `<li data-co="${k}"><p class="ct">${ty?`<span class="tyc t-${ty}">${TYN[ty]}</span>`:''}${esc(i.t)}<span class="sub">Due ${esc(etaTxt(i.eta,now))}</span></p>
+<label class="vh" for="cn-${k}">What's done, what's next</label><input id="cn-${k}" class="cnote" maxlength="200" placeholder="What's done, what's next" value="${esc(d.note||'')}">
+<label class="vh" for="cp-${k}">How far along</label><select id="cp-${k}" class="cpct">${pctOpts(d.pct)}</select></li>`}).join('')}</ul>
+<div class="dacts"><button type="button" id="cosave" class="btn sm">Save and check out</button><button type="button" id="cocancel" class="lnk">Not yet</button></div>
+<p class="err" id="coerr" role="alert" hidden></p></section>`;
+}
+function doCheckout(){
+  pendDelay=null;pendProg=null;coPend=false;coDraft={};pStop();
+  mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();
+  const b=openBrk(mine);if(b)b.e=mine.checkOut;save();renderMe();
+}
+function coSave(){
+  const now=Date.now(),need=coNeed(),err=$('coerr');
+  for(const i of need){
+    const d=coDraft[i.id]||{},note=String(d.note||'').replace(/\s+/g,' ').trim();
+    if(!note){err.textContent='Add a short note for each job.';err.hidden=false;const n=document.querySelector('[data-co="'+CSS.escape(i.id)+'"] .cnote');if(n)n.focus();return}
+  }
+  for(const i of need){const d=coDraft[i.id];i.prog=[...(Array.isArray(i.prog)?i.prog:[]),{at:now,pct:+d.pct||0,note:String(d.note).replace(/\s+/g,' ').trim().slice(0,200)}].slice(-20)}
+  doCheckout();
 }
 const LOCK='<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2h.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h.5Zm1.5 0h4V5a2 2 0 0 0-4 0v2Z"/></svg>';
 const openFolds=new Set();
@@ -250,16 +333,20 @@ const fold=(key,title,meta,body)=>`<details class="fold" data-fold="${key}"${ope
 function relTxt(i,now){
   if(i.st==='d')return i.done?'Delivered '+tm(i.done):'Delivered';
   if(!i.eta)return 'No ETA yet';
-  return now>i.eta?dur(now-i.eta)+' late':'in '+dur(i.eta-now)+(i.miss?' · counted late':'');
+  return now>i.eta?farDur(now-i.eta)+' late':'in '+farDur(i.eta-now)+(i.miss?' · counted late':'');
 }
+const CLK='<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function jobCard(i,now){
-  const k=esc(i.id),pd=pendDelay&&pendDelay.id===i.id&&i.st!=='d'&&i.eta?pendDelay:null,dl=delayTxt(i),d=i.st==='d';
+  const k=esc(i.id),d=i.st==='d',pd=pendDelay&&pendDelay.id===i.id&&!d?pendDelay:null,pp=pendProg&&pendProg.id===i.id&&!d?pendProg:null;
+  const dl=delayTxt(i),pg=progTxt(i,now),ty=TYN[i.ty]?i.ty:'',md=multiDay(i,mine.checkIn);
   return `<li data-id="${k}" class="job s-${esc(i.st)}${isLate(i,now)?' late':''}" draggable="true">
+<div class="jty"><label class="vh" for="y-${k}">Type</label><select id="y-${k}" class="ity t-${ty}">${tyOpts(ty)}</select></div>
 <div class="jt"><label class="vh" for="t-${k}">Job</label><textarea id="t-${k}" class="it" rows="1" maxlength="120">${esc(i.t)}</textarea><button type="button" class="x" aria-label="Remove job">×</button></div>
-<div class="jm">${d?'':`<label class="vh" for="e-${k}">ETA</label><input id="e-${k}" class="ie" type="time" value="${pd?esc(pd.v):i.eta?hhmm(i.eta):''}">`}<span class="rel">${esc(relTxt(i,now))}</span></div>
-${dl?`<p class="dl">${esc(dl)}</p>`:''}
+<div class="jm">${d?'':`<button type="button" class="ie${i.eta?'':' none'}" aria-label="${i.eta?'Change ETA, now '+esc(etaTxt(i.eta,now)):'Set ETA'}">${CLK}<span>${i.eta?esc(etaTxt(i.eta,now)):'Set ETA'}</span></button>`}<span class="rel">${esc(relTxt(i,now))}</span></div>
+${pg?`<p class="pg">${esc(pg)}</p>`:''}${dl?`<p class="dl">${esc(dl)}</p>`:''}
 <div class="jf"><label class="vh" for="s-${k}">Status</label><select id="s-${k}" class="ist">${ST.map(([v,l])=>`<option value="${v}"${v===i.st?' selected':''}>${l}</option>`).join('')}</select>${!d&&i.eta?`<button type="button" class="lnk dopen"${pd?' hidden':''}>Delayed? Update ETA</button>`:''}</div>
-${pd?delayForm(i,pd,now):''}</li>`;
+${md?`<button type="button" class="lnk popen"${pp?' hidden':''}>Add progress update</button>`:''}
+${pd?delayForm(i,pd,now):''}${pp?progForm(i,pp):''}</li>`;
 }
 function workView(now){
   const it=mine.items||[],n=it.length,done=it.filter(i=>i.st==='d').length;
@@ -276,8 +363,8 @@ ${top}
 <div class="sp">${n?`<div class="bar" role="img" aria-label="${done} of ${n} delivered"><i style="width:${Math.round(done/n*100)}%"></i></div><p class="cnt">${done} of ${n} delivered</p>`:'<p class="cnt">No jobs yet. Add them below with an ETA so they count.</p>'}</div>
 <div class="sa">${ob?'<button type="button" id="back" class="btn pri">I\'m back</button>':'<button type="button" id="brk" class="btn">Take a break</button>'}<button type="button" id="cout" class="btn">Check out</button></div>
 </section>
-${ob?'':pomoView()}
-<form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="ne" class="eta-l">ETA</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
+${ob?'':coPend?coView(now):pomoView()}
+<form id="add" class="add" autocomplete="off"><span class="plus" aria-hidden="true">+</span><label for="nty" class="vh">Type of video</label><select id="nty" class="nty${lastTy?'':' empty'}">${tyOpts(lastTy)}</select><label for="nt" class="vh">New job</label><input id="nt" placeholder="Add a job, e.g. Brand reel v2" maxlength="120"><label for="nd" class="eta-l">ETA</label><select id="nd" class="nd">${dayOpts(ldate(now))}</select><label for="ne" class="vh">ETA time</label><input id="ne" type="time"><button class="btn sm">Add job</button></form>
 <div id="mylist" class="kb">${cols}</div>`;
 }
 function offView(now){
@@ -307,8 +394,8 @@ async function setOff(list){
   try{await db.doc('team/'+me).set(Object.assign({},tdocs.get(me)))}catch(e){fail(e)}
 }
 function inView(lead){
-  const left=mine?(mine.items||[]).filter(i=>i.st!=='d'):[];
-  const carry=left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${plural(left.length,'unfinished job')}</label>`:'';
+  const now=Date.now(),open=mine?(mine.items||[]).filter(i=>i.st!=='d'):[],fut=open.filter(i=>i.eta&&i.eta>now),left=open.filter(i=>!(i.eta&&i.eta>now));
+  const carry=(fut.length?`<p class="sub">${plural(fut.length,'job')} not due yet ${fut.length===1?'comes':'come'} with you, ETA kept.</p>`:'')+(left.length?`<label class="chk"><input type="checkbox" id="carry" checked> Bring over ${fut.length?plural(left.length,'other unfinished job'):plural(left.length,'unfinished job')}</label>`:'');
   if(lead)return `<section class="shift k-next"><div class="sl"><span class="live">${esc(lead)}</span><p class="sub">Starts a fresh board. Add your jobs and their ETAs right after.</p>${carry}</div><div class="sa"><button type="button" id="cin" class="btn pri">Check in</button></div></section>`;
   const today=wday(Date.now()),offToday=offList().includes(today);
   const last=mine&&mine.checkIn&&mine.checkOut?'Last shift '+keyLabel(String(mine.date))+' · '+dur(worked(mine,Date.now()))+' worked':'';
@@ -392,7 +479,10 @@ async function checkIn(btn){
     if(ts.exists)tdocs.set(me,ts.data());
     const cur=ps.exists?clone(ps.data()):null,now=Date.now(),today=wday(now);
     if(cur&&cur.checkIn&&!cur.checkOut&&now-cur.checkIn<OPEN){mine=cur;renderMe();return}
-    const carry=$('carry')&&$('carry').checked&&cur?(cur.items||[]).filter(i=>i.st!=='d').map(i=>({id:i.id,t:i.t,st:i.st,eta:null})):[];
+    const all=!!($('carry')&&$('carry').checked);
+    const carry=cur?(cur.items||[]).filter(i=>i.st!=='d'&&(all||(i.eta&&i.eta>now))).map(i=>{
+      const keep=!!(i.eta&&i.eta>now),o={id:i.id,t:i.t,st:i.st,ty:TYN[i.ty]?i.ty:'',eta:keep?i.eta:null};
+      if(keep&&Array.isArray(i.delays))o.delays=i.delays;if(Array.isArray(i.prog))o.prog=i.prog.slice(-20);return o}):[];
     mine={id:today+'_'+now,date:today,checkIn:now,checkOut:null,items:carry,note:''};
     if(offList().includes(today))myOff=offList().filter(d=>d!==today);
     save();renderMe();
@@ -409,11 +499,19 @@ if(ME){
     if(t.id==='cin')return checkIn(t);
     if(!mine)return;
     if(t.classList.contains('dcancel'))return dropDelay();
-    if(t.classList.contains('dopen')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||!i.eta)return;openDelay(r,i,hhmm(i.eta));const d=r.querySelector('.dt');if(d){d.focus();if(d.showPicker)try{d.showPicker()}catch(e){}}return}
+    if(t.classList.contains('dopen')||t.classList.contains('ie')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(!i||i.st==='d')return;openDelay(r,i);return}
+    if(t.classList.contains('popen')){const r=t.closest('li[data-id]'),i=(mine.items||[]).find(x=>x.id===r.dataset.id);if(i)openProg(r,i);return}
+    if(t.classList.contains('pcancel'))return dropProg();
+    if(t.classList.contains('psave'))return saveProg(t.closest('li[data-id]'));
+    if(t.id==='cosave')return coSave();
+    if(t.id==='cocancel'){coPend=false;coDraft={};renderMe();return}
     if(t.classList.contains('dsave'))return saveDelay(t.closest('li[data-id]'));
     if(t.id==='brk'){if(openBrk(mine))return;pPause();mine.breaks=[...brkList(mine),{s:Date.now(),e:null}].slice(-30);save();renderMe();return}
     if(t.id==='back'){const b=openBrk(mine);if(b)b.e=Date.now();save();renderMe();return}
-    if(t.id==='cout'){pendDelay=null;pStop();mine.note=($('note')?$('note').value:'').trim();mine.checkOut=Date.now();const b=openBrk(mine);if(b)b.e=mine.checkOut;save();renderMe();return}
+    if(t.id==='cout'){
+      if(coNeed().length){mine.note=($('note')?$('note').value:'').trim();coPend=true;pPause();renderMe();const n=document.querySelector('.cog .cnote');if(n){n.scrollIntoView({block:'center'});n.focus()}return}
+      return doCheckout();
+    }
     if(t.id==='undo'){mine.checkOut=null;save();renderMe();return}
     if(t.id==='fixb'){let v=fromHHMM($('fixt').value,mine.checkIn);if(!v)return;if(v<=mine.checkIn)v+=DAY;mine.checkOut=v;const b=openBrk(mine);if(b)b.e=Math.max(b.s,v);save();renderMe();return}
     if(t.classList.contains('x')){const id=t.closest('li').dataset.id;if(pendDelay&&pendDelay.id===id)pendDelay=null;mine.items=(mine.items||[]).filter(i=>i.id!==id);save();renderMe()}
@@ -421,13 +519,21 @@ if(ME){
   ME.addEventListener('submit',e=>{
     e.preventDefault();if(!mine)return;
     const t=$('nt').value.trim();if(!t){$('nt').focus();return}
-    (mine.items=mine.items||[]).push({id:newId(),t,st:'q',eta:fromHHMM($('ne').value,mine.checkIn)});
+    const ty=$('nty').value;if(!ty){$('nty').setCustomValidity('Pick what kind of video this is');$('nty').reportValidity();return}
+    lastTy=ty;try{localStorage.setItem('lastTy',ty)}catch(e){}
+    (mine.items=mine.items||[]).push({id:newId(),t,st:'q',ty,eta:etaFrom($('nd').value,$('ne').value)});
     save();renderMe();$('nt').focus();
   });
   ME.addEventListener('change',e=>{
     const el=e.target;if(!mine)return;
     if(el.id==='note'){mine.note=el.value.trim();save();return}
-    if(el.classList.contains('dt')){if(pendDelay)pendDelay.v=el.value;const ie=el.closest('li[data-id]').querySelector('.ie');if(ie)ie.value=el.value;return}
+    if(el.id==='nty'){el.setCustomValidity('');el.classList.toggle('empty',!el.value);return}
+    if(el.id==='nd'||el.id==='ne')return;
+    if(el.classList.contains('dt')){if(pendDelay)pendDelay.v=el.value;return}
+    if(el.classList.contains('dd')){if(pendDelay)pendDelay.day=el.value;return}
+    if(el.classList.contains('ppct')){if(pendProg)pendProg.pct=el.value;return}
+    if(el.classList.contains('pnote')){if(pendProg)pendProg.note=el.value;return}
+    if(el.classList.contains('cpct')||el.classList.contains('cnote')){const c=el.closest('[data-co]').dataset.co;coDraft[c]=Object.assign(coDraft[c]||{},el.classList.contains('cpct')?{pct:el.value}:{note:el.value});return}
     if(el.classList.contains('dw')){if(pendDelay)pendDelay.why=el.value;const n=el.closest('.dly').querySelector('.dn');if(n)n.placeholder=el.value==='other'?'What happened? Needed for Other':'Short note, optional';return}
     if(el.classList.contains('dn')){if(pendDelay)pendDelay.note=el.value.trim();return}
     const r=el.closest('li[data-id]');if(!r)return;
@@ -435,18 +541,7 @@ if(ME){
     const now=Date.now();
     if(el.classList.contains('it')){const v=el.value.replace(/\s+/g,' ').trim();if(!v){el.value=i.t;fit(el);return}i.t=v;el.value=v}
     else if(el.classList.contains('ist')){moveJob(i.id,el.value);return}
-    else if(el.classList.contains('ie')){
-      const nx=fromHHMM(el.value,mine.checkIn);
-      if(i.st!=='d'&&i.eta&&(nx===null||nx>i.eta)){
-        // pushed later or cleared: nothing saves until they give a reason
-        if(pendDelay&&pendDelay.id===i.id){pendDelay.v=el.value;const d=r.querySelector('.dt');if(d)d.value=el.value;return}
-        openDelay(r,i,el.value);
-        return;
-      }
-      if(pendDelay&&pendDelay.id===i.id){pendDelay=null;const f=r.querySelector('.dly');if(f)f.remove();const b=r.querySelector('.dopen');if(b)b.hidden=false}
-      if(i.st!=='d'&&i.eta&&now>i.eta)i.miss=1;
-      i.eta=nx;
-    }
+    else if(el.classList.contains('ity')){if(!TYN[el.value])return;i.ty=el.value;save();renderMe();return}
     else return;
     save();tickMe();
   });
@@ -456,7 +551,9 @@ function saveDelay(r){
   const i=r&&(mine.items||[]).find(x=>x.id===r.dataset.id);
   if(!i||!pendDelay||pendDelay.id!==i.id)return dropDelay();
   const w=r.querySelector('.dw'),n=r.querySelector('.dn'),m=r.querySelector('.dmsg'),dt=r.querySelector('.dt');
-  const why=w.value,note=n.value.trim().slice(0,140),now=Date.now(),nx=fromHHMM(dt?dt.value:r.querySelector('.ie').value,mine.checkIn);
+  const dd=r.querySelector('.dd'),now=Date.now(),nx=etaFrom(dd?dd.value:'',dt?dt.value:'');
+  if(!i.eta){if(nx===null){m.textContent='Pick a time first.';m.hidden=false;if(dt)dt.focus();return}i.eta=nx;pendDelay=null;save();renderMe();return}
+  const why=w.value,note=n.value.trim().slice(0,140);
   const mins=t=>Math.floor(t/6e4);
   if(nx!==null&&mins(nx)===mins(i.eta)){m.textContent='Pick the new ETA first.';m.hidden=false;if(dt)dt.focus();return}
   if(nx!==null&&mins(nx)<mins(i.eta)){if(i.st!=='d'&&now>i.eta)i.miss=1;i.eta=nx;pendDelay=null;save();renderMe();return}
@@ -482,8 +579,20 @@ if(ME){
     col.classList.add('over');
   });
   ME.addEventListener('drop',e=>{const col=dragId&&e.target.closest&&e.target.closest('.col');if(!col)return;e.preventDefault();const id=dragId;dragId=null;moveJob(id,col.dataset.col)});
-  ME.addEventListener('input',e=>{if(e.target.classList.contains('dn')&&pendDelay)pendDelay.note=e.target.value.trim();if(e.target.classList.contains('it'))fit(e.target)});
-  ME.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.classList.contains('it')){e.preventDefault();e.target.blur();return}if(e.key==='Enter'&&e.target.classList.contains('dn')){e.preventDefault();saveDelay(e.target.closest('li[data-id]'))}});
+  ME.addEventListener('input',e=>{
+    const el=e.target;
+    if(el.classList.contains('dn')&&pendDelay)pendDelay.note=el.value.trim();
+    if(el.classList.contains('pnote')&&pendProg)pendProg.note=el.value;
+    if(el.classList.contains('cnote')){const c=el.closest('[data-co]').dataset.co;coDraft[c]=Object.assign(coDraft[c]||{},{note:el.value})}
+    if(el.classList.contains('it'))fit(el);
+  });
+  ME.addEventListener('keydown',e=>{
+    const el=e.target;if(e.key!=='Enter')return;
+    if(el.classList.contains('it')){e.preventDefault();el.blur();return}
+    if(el.classList.contains('dn')){e.preventDefault();saveDelay(el.closest('li[data-id]'));return}
+    if(el.classList.contains('pnote')){e.preventDefault();saveProg(el.closest('li[data-id]'));return}
+    if(el.classList.contains('cnote')){e.preventDefault();coSave()}
+  });
 }
 
 /* ---- board controls ---- */
